@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "generate:voice": "node scripts/generate-voice.mjs",
     "start": "next start",
     "lint": "next lint"
   },

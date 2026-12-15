@@ -50,7 +50,7 @@ export interface SupplyRecord {
   language: Language;
   confidence: number;
   status: RecordStatus;
-  source: 'seed' | 'call' | 'escalation';
+  source: 'seed' | 'call' | 'agent' | 'escalation';
   extractionMode: 'fireworks' | 'deterministic';
   notes: string[];
   duplicateOf?: string;
@@ -78,4 +78,48 @@ export interface Truckload {
   tonnes: number;
   farmerIds: string[];
   slotHour: number;
+}
+
+export type CampaignState = 'idle' | 'running' | 'complete';
+
+export type AgentEventKind = 'reasoning' | 'call' | 'outcome' | 'exception' | 'system';
+
+export interface AgentEvent {
+  id: string;
+  delayMs: number;
+  kind: AgentEventKind;
+  at: number;
+  title: string;
+  detail: string;
+  farmerId?: string;
+  farmerName?: string;
+  district?: string;
+  clusterName?: string;
+  outcome?: {
+    status: 'confirmed' | 'unreachable' | 'conflict' | 'risk-intervention';
+    tonnes: number;
+    action?: string;
+  };
+}
+
+export interface ExceptionTask {
+  id: string;
+  farmerId: string;
+  farmerName: string;
+  district: string;
+  clusterName: string;
+  issue: string;
+  tonnesAtStake: number;
+  recommendation: string;
+  status: 'pending' | 'approved' | 'rejected';
+  recordId?: string;
+  decision?: string;
+}
+
+export interface VoiceProviderStatus {
+  id: 'gemini-live' | 'yarngpt' | 'offline';
+  label: string;
+  configured: boolean;
+  integrated: boolean;
+  detail: string;
 }

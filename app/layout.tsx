@@ -4,7 +4,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'HarvestGate | Agentic harvest coordination (demo)',
   description:
-    'Fireworks Buildathon demo: an agentic phone coordinator for rural outgrower harvest forecasting, truck aggregation, gate slots, and loyalty rewards. All data is dummy.',
+    'Mobile-first dummy-data demo: an agentic tomato harvest coordinator that answers whether the plant will have supply, runs calls, aggregates trucks, and assigns gate slots.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

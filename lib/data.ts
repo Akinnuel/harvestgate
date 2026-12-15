@@ -12,10 +12,10 @@ function mulberry32(seed: number) {
 }
 
 export const DISTRICTS = [
-  { name: 'Ilorin West', language: 'Yoruba', fill: 0.96 },
-  { name: 'Enugu East', language: 'Igbo', fill: 0.92 },
-  { name: 'Kano North', language: 'Hausa', fill: 0.40 },
-  { name: 'Warri South', language: 'Pidgin', fill: 0.46 },
+  { name: 'Ilorin West', language: 'Yoruba', fill: 0.93 },
+  { name: 'Enugu East', language: 'Igbo', fill: 0.90 },
+  { name: 'Kano North', language: 'Hausa', fill: 0.38 },
+  { name: 'Warri South', language: 'Pidgin', fill: 0.43 },
 ] as const;
 
 export const GATE_HOURS = Array.from({ length: 10 }, (_, i) => 6 + i);

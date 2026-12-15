@@ -1,31 +1,91 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import AggregationView from '@/components/AggregationView';
-import CallSimulator from '@/components/CallSimulator';
-import FactoryView from '@/components/FactoryView';
-import RiskView from '@/components/RiskView';
-import SupplyRecordsView from '@/components/SupplyRecordsView';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AgentRunView from '@/components/AgentRunView';
+import HomeView from '@/components/HomeView';
+import LiveCallView from '@/components/LiveCallView';
+import OperationsView from '@/components/OperationsView';
 import { buildTruckloads, farmers, initialRecords, initialRewards, riskQueue } from '@/lib/data';
-import type { Farmer, RewardReceipt, SupplyRecord } from '@/lib/types';
+import { campaignScript, initialExceptions } from '@/lib/campaign';
+import type { AgentEvent, CampaignState, ExceptionTask, Farmer, RewardReceipt, SupplyRecord } from '@/lib/types';
 
-type View = 'factory' | 'call' | 'supply' | 'aggregation' | 'risk';
+type View = 'home' | 'agent' | 'call' | 'operations';
 
-const tabs: Array<{ id: View; label: string }> = [
-  { id: 'factory', label: 'Factory' },
-  { id: 'call', label: 'Farmer call' },
-  { id: 'supply', label: 'Supply records' },
-  { id: 'aggregation', label: 'Aggregation' },
-  { id: 'risk', label: 'Side-selling' },
+const navigation: Array<{ id: View; label: string; short: string }> = [
+  { id: 'home', label: 'Supply verdict', short: 'Home' },
+  { id: 'agent', label: 'Agent run', short: 'Agent' },
+  { id: 'call', label: 'Live call', short: 'Call' },
+  { id: 'operations', label: 'Operations', short: 'Ops' },
 ];
 
-export default function Home() {
-  const [view, setView] = useState<View>('factory');
+export default function Page() {
+  const [view, setView] = useState<View>('home');
   const [records, setRecords] = useState<SupplyRecord[]>(initialRecords);
   const [rewards, setRewards] = useState<RewardReceipt[]>(initialRewards);
+  const [exceptions, setExceptions] = useState<ExceptionTask[]>(initialExceptions);
+  const [events, setEvents] = useState<AgentEvent[]>([]);
+  const [campaignState, setCampaignState] = useState<CampaignState>('idle');
+  const timersRef = useRef<number[]>([]);
+  const script = useMemo(() => campaignScript(farmers), []);
+
+  useEffect(() => () => timersRef.current.forEach((timer) => window.clearTimeout(timer)), []);
 
   const truckloads = useMemo(() => buildTruckloads(records), [records]);
   const interventions = useMemo(() => riskQueue(records), [records]);
+  const securedToday = useMemo(
+    () => records.filter((record) => record.source === 'agent' && record.status === 'confirmed').reduce((sum, record) => sum + record.tonnes, 0),
+    [records],
+  );
+
+  const addAgentRecord = useCallback((event: AgentEvent & { record?: { tonnes: number; harvestDay: number; status: SupplyRecord['status']; confidence: number; notes: string[] } }) => {
+    if (!event.record || !event.farmerId) return;
+    const farmer = farmers.find((item) => item.id === event.farmerId);
+    if (!farmer) return;
+    const record: SupplyRecord = {
+      id: `SR-AGENT-${event.id}`,
+      farmerId: farmer.id,
+      farmerName: farmer.dummyName,
+      clusterId: farmer.clusterId,
+      clusterName: farmer.clusterName,
+      district: farmer.district,
+      crop: 'Tomato',
+      tonnes: event.record.tonnes,
+      harvestDay: event.record.harvestDay,
+      windowLabel: `D+${event.record.harvestDay}`,
+      language: farmer.language,
+      confidence: event.record.confidence,
+      status: event.record.status,
+      source: 'agent',
+      extractionMode: 'deterministic',
+      notes: event.record.notes,
+      createdAt: Date.now(),
+    };
+    setRecords((current) => [record, ...current]);
+  }, []);
+
+  const runAgent = useCallback(() => {
+    if (campaignState === 'running') return;
+    timersRef.current.forEach((timer) => window.clearTimeout(timer));
+    timersRef.current = [];
+    setEvents([]);
+    setExceptions(initialExceptions());
+    setRecords(initialRecords);
+    setCampaignState('running');
+
+    let elapsed = 0;
+    script.forEach((event, index) => {
+      elapsed += event.delayMs;
+      const timer = window.setTimeout(() => {
+        setEvents((current) => [...current, event]);
+        if (event.kind === 'exception' && 'exception' in event && event.exception) {
+          setExceptions((current) => [...current, { ...event.exception!, status: 'pending' }]);
+        }
+        if ('record' in event) addAgentRecord(event);
+        if (index === script.length - 1) setCampaignState('complete');
+      }, elapsed);
+      timersRef.current.push(timer);
+    });
+  }, [addAgentRecord, campaignState, script]);
 
   function handleRecord(record: SupplyRecord) {
     setRecords((current) => {
@@ -34,11 +94,7 @@ export default function Home() {
       if (record.status === 'conflict' && existing) {
         next = next.map((item) =>
           item.id === existing.id
-            ? {
-                ...item,
-                status: 'conflict',
-                notes: [...item.notes, 'A later call reported a different quantity; excluded from counted supply until resolved.'],
-              }
+            ? { ...item, status: 'conflict' as const, notes: [...item.notes, 'A later call reported a different quantity; excluded until resolved.'] }
             : item,
         );
       }
@@ -46,72 +102,43 @@ export default function Home() {
     });
   }
 
-  function handleEscalate(farmer: Farmer) {
-    const record: SupplyRecord = {
-      id: `SR-ESC-${Date.now().toString(36).toUpperCase()}`,
-      farmerId: farmer.id,
-      farmerName: farmer.dummyName,
-      clusterId: farmer.clusterId,
-      clusterName: farmer.clusterName,
-      district: farmer.district,
-      crop: 'Tomato',
-      tonnes: 0,
-      harvestDay: farmer.harvestWindow.startDay,
-      windowLabel: `D+${farmer.harvestWindow.startDay}`,
-      language: farmer.language,
-      confidence: 0,
-      status: 'needs_review',
-      source: 'escalation',
-      extractionMode: 'deterministic',
-      notes: ['Two simulated attempts were unreachable. Escalated to the cluster aggregator; no tonnage is counted.'],
-      createdAt: Date.now(),
-    };
-    setRecords((current) => [record, ...current]);
+  function approveException(id: string) {
+    const task = exceptions.find((item) => item.id === id);
+    if (!task) return;
+    setExceptions((current) => current.map((item) => (item.id === id ? { ...item, status: 'approved', decision: 'Human approved this exception.' } : item)));
+    if (task.id === 'EX-CONFLICT-001') {
+      const farmer = farmers.find((item) => item.id === task.farmerId);
+      if (!farmer) return;
+      const record: SupplyRecord = {
+        id: `SR-EX-${Date.now().toString(36).toUpperCase()}`,
+        farmerId: farmer.id,
+        farmerName: farmer.dummyName,
+        clusterId: farmer.clusterId,
+        clusterName: farmer.clusterName,
+        district: farmer.district,
+        crop: 'Tomato',
+        tonnes: task.tonnesAtStake,
+        harvestDay: farmer.harvestWindow.startDay,
+        windowLabel: `D+${farmer.harvestWindow.startDay}`,
+        language: farmer.language,
+        confidence: 0.82,
+        status: 'confirmed',
+        source: 'agent',
+        extractionMode: 'deterministic',
+        notes: ['Human approved the newer conflicting quantity after read-back. The older value was excluded.'],
+        createdAt: Date.now(),
+      };
+      setRecords((current) => [record, ...current.map((item) => (item.farmerId === task.farmerId ? { ...item, status: 'rejected' as const } : item))]);
+    } else if (task.id === 'EX-SEED-001') {
+      setRecords((current) => current.map((record) => (record.farmerId === task.farmerId && record.status === 'conflict' ? { ...record, status: 'confirmed' as const } : record)));
+    }
   }
 
-  function handleApprove(id: string) {
-    setRecords((current) => {
-      const target = current.find((record) => record.id === id);
-      if (!target) return current;
-      let next = current.map((record) => {
-        if (record.id !== id) return record;
-        if (record.duplicateOf && record.previousTonnes === undefined) {
-          return { ...record, status: 'rejected' as const, notes: [...record.notes, 'Rejected as an exact duplicate; the original record remains the counted source.'] };
-        }
-        return { ...record, status: 'confirmed' as const, notes: [...record.notes, 'Human reviewer approved this extraction.'] };
-      });
-      if (target.duplicateOf && target.previousTonnes !== undefined) {
-        next = next.map((record) =>
-          record.id === target.duplicateOf
-            ? { ...record, status: 'rejected' as const, notes: [...record.notes, 'Superseded by the reviewed newer quantity. Excluded to prevent double-counting.'] }
-            : record,
-        );
-      }
-      return next;
-    });
+  function rejectException(id: string) {
+    setExceptions((current) => current.map((item) => (item.id === id ? { ...item, status: 'rejected', decision: 'Human rejected this exception.' } : item)));
   }
 
-  function handleReject(id: string) {
-    setRecords((current) => {
-      const target = current.find((record) => record.id === id);
-      if (!target) return current;
-      let next = current.map((record) =>
-        record.id === id
-          ? { ...record, status: 'rejected' as const, notes: [...record.notes, 'Human reviewer rejected this extraction.'] }
-          : record,
-      );
-      if (target.duplicateOf && target.previousTonnes !== undefined) {
-        next = next.map((record) =>
-          record.id === target.duplicateOf
-            ? { ...record, status: 'confirmed' as const, notes: [...record.notes, 'Reviewer kept the earlier quantity; conflicting later call rejected.'] }
-            : record,
-        );
-      }
-      return next;
-    });
-  }
-
-  function handleReward(intervention: (typeof interventions)[number]) {
+  function issueReward(intervention: (typeof interventions)[number]) {
     const receipt: RewardReceipt = {
       id: `MOMO-SIM-${Date.now().toString(36).toUpperCase()}`,
       farmerId: intervention.farmer.id,
@@ -128,54 +155,51 @@ export default function Home() {
   }
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand-row">
-          <div className="brand">
-            <div className="mark" aria-hidden="true">HG</div>
-            <div>
-              <div className="title">HarvestGate</div>
-              <div className="subtitle">Agentic harvest coordination · dummy demo</div>
-            </div>
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">HG</span>
+          <div>
+            <strong>HarvestGate</strong>
+            <span>Will we have supply?</span>
           </div>
-          <div className="tiny">Fireworks Ultra-fast Buildathon · Indie · Emmanuel</div>
         </div>
-        <nav className="tabs" role="tablist" aria-label="HarvestGate views">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              role="tab"
-              aria-selected={view === tab.id}
-              className="tab"
-              onClick={() => setView(tab.id)}
-            >
-              {tab.label}
-            </button>
+        <nav className="desktop-nav" aria-label="HarvestGate views">
+          {navigation.map((item) => (
+            <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}>{item.label}</button>
           ))}
         </nav>
+        <span className="header-note">dummy data · no live calls</span>
       </header>
 
       <main>
-        {view === 'factory' && <FactoryView truckloads={truckloads} />}
-        {view === 'call' && (
-          <CallSimulator
-            farmers={farmers}
-            records={records}
-            onRecord={handleRecord}
-            onEscalate={handleEscalate}
+        {view === 'home' && (
+          <HomeView
+            campaignState={campaignState}
+            events={events}
+            securedToday={securedToday}
+            exceptions={exceptions}
+            truckloads={truckloads}
+            onRunAgent={runAgent}
+            onApproveException={approveException}
+            onRejectException={rejectException}
           />
         )}
-        {view === 'supply' && (
-          <SupplyRecordsView records={records} onApprove={handleApprove} onReject={handleReject} />
-        )}
-        {view === 'aggregation' && <AggregationView truckloads={truckloads} />}
-        {view === 'risk' && (
-          <RiskView interventions={interventions} rewards={rewards} onIssueReward={handleReward} />
-        )}
+        {view === 'agent' && <AgentRunView events={events} campaignState={campaignState} onRunAgent={runAgent} />}
+        {view === 'call' && <LiveCallView farmers={farmers} records={records} onRecord={handleRecord} />}
+        {view === 'operations' && <OperationsView truckloads={truckloads} interventions={interventions} rewards={rewards} onIssueReward={issueReward} />}
       </main>
 
+      <nav className="mobile-nav" aria-label="HarvestGate views">
+        {navigation.map((item) => (
+          <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}>
+            <span>{item.short}</span>
+          </button>
+        ))}
+      </nav>
+
       <footer>
-        Dummy-data disclosure: every farmer, call, voice line, wallet receipt, and tonnage is synthetic. No real telephony, payments, personally identifying data, or paid service is used. Optional Fireworks extraction activates only when FIREWORKS_API_KEY is set.
+        Every farmer, call, voice line, reward, and tonne is dummy data. Gemini Live and YarnGPT adapters are stubs until their env keys and TODO integrations are completed; offline Yoruba audio and typed replies are labelled honestly.
       </footer>
     </div>
   );

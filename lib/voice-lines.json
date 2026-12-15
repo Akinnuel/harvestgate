@@ -1,0 +1,34 @@
+{
+  "Yoruba": {
+    "intro": "Pẹ̀lẹ̀ o. Jẹ́ ká sọ̀rọ̀ nípa ẹ̀so tomato rẹ.",
+    "quantity": "Iye ẹ̀so tomato wo ni o ní? Sọ àwọn tọ́nnì tàbí àwọn àpò.",
+    "basket": "Àpò kan wúwo kilógramù mélòó?",
+    "confirm": "Ṣé o faramọ iye tọ́nnì tí a sọ?",
+    "window": "Ọjọ́ wo ni ọkọ̀ yèè wà láti gbé ẹ̀so rẹ?",
+    "gate": "Àkókò wo ni ó yẹ fún ìfilọ̀lé sí ibi ilé-iṣẹ́?"
+  },
+  "Hausa": {
+    "intro": "Sannu. Mu yi magana game da girbin tumatir naka.",
+    "quantity": "Kana tsammani girbi nawa? Faɗi tan ko kwanti.",
+    "basket": "Kwanti guda ɗaya yana da kilo nawa?",
+    "confirm": "Ka tabbatar da adadin tan da muka faɗa.",
+    "window": "Wane rana za a yi girbin ka?",
+    "gate": "Wane lokaci ya dace da kaiwa a masana’anta?"
+  },
+  "Igbo": {
+    "intro": "Ndeewo. Ka anyị kwuo banyere ihe ọkụkụ ị na-atụ anya ịkpụ.",
+    "quantity": "Ị na-atụ anya tọn ole ma ọ bụ nkata ole?",
+    "basket": "Nkata ọ bụla dị arọ kilogram ole?",
+    "confirm": "Kwado tọn ole anyị gbakọrọ.",
+    "window": "Ụbọchị ole ka ị ga-egbutu?",
+    "gate": "Oge ole ka ọ dabara maka nnọpụta ụlọ ọrụ?"
+  },
+  "Pidgin": {
+    "intro": "How far. Make we talk about the tomato harvest wey you dey expect.",
+    "quantity": "How many tonne or basket you dey expect?",
+    "basket": "One basket dey weigh how many kilo?",
+    "confirm": "Abeg, you agree with the tonne wey we calculate?",
+    "window": "Which day you go ready make dem carry am?",
+    "gate": "Which time go fit work for factory drop-off?"
+  }
+}
