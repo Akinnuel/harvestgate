@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { GATE_HOURS, SLOT_CAPACITY_TRUCKS, committedTotal, demand } from '@/lib/data';
 import type { AgentEvent, CampaignState, ExceptionTask, Truckload } from '@/lib/types';
 
@@ -31,6 +32,7 @@ export default function HomeView({
   onApproveException: (id: string) => void;
   onRejectException: (id: string) => void;
 }) {
+  const [chartDay, setChartDay] = useState<number | null>(null);
   const committed = committedTotal + securedToday;
   const coverage = committed / actualDemand;
   const gap = Math.max(0, actualDemand - committed);
@@ -40,6 +42,9 @@ export default function HomeView({
   const tomorrowLoads = truckloads.filter((load) => load.day === 1);
   const tomorrowTonnes = tomorrowLoads.reduce((sum, load) => sum + load.tonnes, 0);
   const pendingExceptions = exceptions.filter((item) => item.status === 'pending');
+  const peakGapDay = demand.reduce((peak, day) => (day.demand - day.committed > peak.demand - peak.committed ? day : peak), demand[0]);
+  const focusedDay = demand.find((day) => day.day === chartDay) ?? peakGapDay;
+  const focusedGap = Math.max(0, focusedDay.demand - focusedDay.committed);
   const districtRows = Object.entries(districtShare)
     .map(([district, share]) => {
       const districtDemand = actualDemand * share;
@@ -132,15 +137,44 @@ export default function HomeView({
       <div className="home-secondary">
         <article className="card">
           <div className="card-head"><span>Daily demand vs committed</span><span className="muted">D+1 → D+14</span></div>
-          <div className="mini-chart" aria-hidden="true">
-            {demand.map((day) => (
-              <div key={day.day} className="mini-column">
-                <span className="mini-fill" style={{ height: `${(day.committed / 70) * 100}%` }} />
-                <span className="mini-outline" style={{ height: `${(day.demand / 70) * 100}%` }} />
+          <div className="chart-wrap">
+            <div className="chart-axis" aria-hidden="true"><span>70t</span><span>0t</span></div>
+            <div className="chart-plot">
+              <div className="mini-chart" role="group" aria-label="Daily committed supply versus demand, tonnes">
+                {demand.map((day) => (
+                  <button
+                    type="button"
+                    key={day.day}
+                    className="mini-column"
+                    aria-label={`${day.label}: ${day.committed.toFixed(1)} tonnes committed, ${day.demand.toFixed(1)} tonnes demand`}
+                    title={`${day.label} · ${day.committed.toFixed(1)}t committed · ${day.demand.toFixed(1)}t demand`}
+                    onMouseEnter={() => setChartDay(day.day)}
+                    onMouseLeave={() => setChartDay(null)}
+                    onFocus={() => setChartDay(day.day)}
+                    onBlur={() => setChartDay(null)}
+                    onClick={() => setChartDay(day.day)}
+                  >
+                    <span className="mini-fill" style={{ height: `${(day.committed / 70) * 100}%` }} />
+                    <span className="mini-outline" style={{ height: `${(day.demand / 70) * 100}%` }} />
+                  </button>
+                ))}
               </div>
-            ))}
+              <div className="mini-days" aria-hidden="true">
+                {demand.map((day) => <span key={day.day}>{day.day}</span>)}
+              </div>
+            </div>
           </div>
-          <div className="card-foot">Green fill is committed; the thin outline is demand. Peak gap days trigger agent calls.</div>
+          <div className="chart-legend" aria-hidden="true">
+            <span><i className="legend-fill" />Committed</span>
+            <span><i className="legend-outline" />Demand</span>
+          </div>
+          <div className="chart-detail" aria-live="polite">
+            <strong>{focusedDay.label}</strong>
+            <span><i className="legend-fill" />{focusedDay.committed.toFixed(1)}t committed</span>
+            <span><i className="legend-outline" />{focusedDay.demand.toFixed(1)}t demand</span>
+            <span className={focusedGap > 0 ? 'accent' : ''}>{focusedGap > 0 ? `${focusedGap.toFixed(1)}t gap` : 'Covered'}</span>
+          </div>
+          <div className="card-foot">Hover or tap a bar to inspect a day. The peak gap day is shown by default.</div>
         </article>
 
         <article className="card">

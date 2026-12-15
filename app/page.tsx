@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AgentRunView from '@/components/AgentRunView';
 import HomeView from '@/components/HomeView';
@@ -158,9 +159,9 @@ export default function Page() {
     <div className="app-shell">
       <header className="app-header">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">HG</span>
+          <Image className="brand-mark" src="/brand/mark-green.png" alt="" width={36} height={37} priority />
           <div>
-            <strong>HarvestGate</strong>
+            <strong>harvestgate</strong>
             <span>Will we have supply?</span>
           </div>
         </div>
@@ -199,7 +200,7 @@ export default function Page() {
       </nav>
 
       <footer>
-        Every farmer, call, voice line, reward, and tonne is dummy data. Gemini Live and YarnGPT adapters are stubs until their env keys and TODO integrations are completed; offline Yoruba audio and typed replies are labelled honestly.
+        <span>Every farmer, call, voice line, reward, and tonne is dummy data. Gemini Live and YarnGPT adapters are stubs until their env keys and TODO integrations are completed; offline Yoruba audio and typed replies are labelled honestly.</span>
       </footer>
     </div>
   );
