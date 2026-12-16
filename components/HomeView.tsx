@@ -1,63 +1,87 @@
 'use client';
 
 import { useState } from 'react';
-import { GATE_HOURS, SLOT_CAPACITY_TRUCKS, committedTotal, demand } from '@/lib/data';
-import type { AgentEvent, CampaignState, ExceptionTask, Truckload } from '@/lib/types';
+import { GATE_HOURS, SLOT_CAPACITY_TRUCKS } from '@/lib/data';
+import { CAMPAIGN_ACCELERATION, formatSimClock } from '@/lib/sim';
+import type { DistrictSummary, LiveVerdict } from '@/lib/data';
+import type {
+  CampaignCall,
+  CampaignEvent,
+  CampaignState,
+  DemandDay,
+  ExceptionTask,
+  ExceptionType,
+  Truckload,
+} from '@/lib/types';
 
-const districtShare: Record<string, number> = {
-  'Ilorin West': 0.31,
-  'Enugu East': 0.24,
-  'Kano North': 0.26,
-  'Warri South': 0.19,
+const exceptionTypeLabels: Record<ExceptionType, string> = {
+  'price-reward': 'Price / reward',
+  conflict: 'Conflict',
+  'side-selling': 'Side-selling',
 };
 
-const actualDemand = demand.reduce((sum, day) => sum + day.demand, 0);
+const stateLabels: Record<CampaignState, string> = {
+  idle: 'idle',
+  planning: 'planning',
+  running: 'running',
+  complete: 'complete',
+  error: 'error',
+};
 
 export default function HomeView({
+  verdict,
+  districts,
+  demandDays,
   campaignState,
+  campaignError,
   events,
-  securedToday,
   exceptions,
   truckloads,
+  demoMode,
+  simTime,
+  activeCalls,
+  startedCalls,
+  completedCalls,
+  totalCalls,
+  planSummary,
   onRunAgent,
   onApproveException,
-  onRejectException,
+  onDismissException,
 }: {
+  verdict: LiveVerdict;
+  districts: DistrictSummary[];
+  demandDays: DemandDay[];
   campaignState: CampaignState;
-  events: AgentEvent[];
-  securedToday: number;
+  campaignError: string | null;
+  events: CampaignEvent[];
   exceptions: ExceptionTask[];
   truckloads: Truckload[];
+  demoMode: boolean;
+  simTime: number;
+  activeCalls: CampaignCall[];
+  startedCalls: number;
+  completedCalls: number;
+  totalCalls: number;
+  planSummary: string | null;
   onRunAgent: () => void;
   onApproveException: (id: string) => void;
-  onRejectException: (id: string) => void;
+  onDismissException: (id: string) => void;
 }) {
   const [chartDay, setChartDay] = useState<number | null>(null);
-  const committed = committedTotal + securedToday;
-  const coverage = committed / actualDemand;
-  const gap = Math.max(0, actualDemand - committed);
-  const verdict = coverage >= 0.95 ? 'Supply secured' : coverage >= 0.85 ? 'Nearly there' : coverage >= 0.7 ? 'At risk' : 'Not enough';
-  const completedCalls = events.filter((event) => event.kind === 'call').length;
+  const { totalDemand, committed, coverage, gap, securedToday, verdict: verdictLabel } = verdict;
   const outcomes = events.filter((event) => event.kind === 'outcome').length;
   const tomorrowLoads = truckloads.filter((load) => load.day === 1);
   const tomorrowTonnes = tomorrowLoads.reduce((sum, load) => sum + load.tonnes, 0);
   const pendingExceptions = exceptions.filter((item) => item.status === 'pending');
-  const peakGapDay = demand.reduce((peak, day) => (day.demand - day.committed > peak.demand - peak.committed ? day : peak), demand[0]);
-  const focusedDay = demand.find((day) => day.day === chartDay) ?? peakGapDay;
+  const resolvedExceptions = exceptions.filter((item) => item.status !== 'pending');
+  const peakGapDay = demandDays.reduce(
+    (peak, day) => (day.demand - day.committed > peak.demand - peak.committed ? day : peak),
+    demandDays[0],
+  );
+  const focusedDay = demandDays.find((day) => day.day === chartDay) ?? peakGapDay;
   const focusedGap = Math.max(0, focusedDay.demand - focusedDay.committed);
-  const districtRows = Object.entries(districtShare)
-    .map(([district, share]) => {
-      const districtDemand = actualDemand * share;
-      const committedForDistrict = demand.reduce((sum, day) => sum + day.byDistrict[district], 0);
-      return {
-        district,
-        committed: committedForDistrict,
-        demand: districtDemand,
-        fill: Math.min(1, committedForDistrict / districtDemand),
-        gap: Math.max(0, districtDemand - committedForDistrict),
-      };
-    })
-    .sort((a, b) => b.gap - a.gap);
+  const chartMax = Math.max(70, Math.ceil(Math.max(...demandDays.map((day) => Math.max(day.demand, day.committed))) / 10) * 10);
+  const busy = campaignState === 'planning' || campaignState === 'running';
 
   return (
     <section className="stack">
@@ -65,45 +89,81 @@ export default function HomeView({
         <article className="card verdict-card">
           <div className="eyebrow">Supply verdict</div>
           <h1>Will we have supply?</h1>
-          <div className="verdict-row">
+          <div className="verdict-row" aria-live="polite">
             <div className="verdict-number">{Math.round(coverage * 100)}%</div>
-            <span className={`pill ${coverage < 0.75 ? 'pill-alert' : 'pill-good'}`}>{verdict}</span>
+            <span className={`pill ${coverage < 0.75 ? 'pill-alert' : 'pill-good'}`}>{verdictLabel}</span>
+            {demoMode && <span className="pill demo-pill">demo seed</span>}
           </div>
           <div className="supply-meter" aria-hidden="true">
             <span style={{ width: `${Math.min(100, coverage * 100)}%` }} />
           </div>
           <dl className="verdict-facts">
-            <div><dt>14-day demand</dt><dd>{actualDemand.toFixed(0)}t</dd></div>
+            <div><dt>14-day demand</dt><dd>{totalDemand.toFixed(0)}t</dd></div>
             <div><dt>Committed</dt><dd>{committed.toFixed(1)}t</dd></div>
             <div><dt>Gap</dt><dd className="accent">{gap.toFixed(1)}t</dd></div>
           </dl>
           <p className="helper">
-            The verdict counts only confirmed records. Basket conversions without a confirmed basket weight never enter this number.
+            Live verdict: confirmed campaign tonnes move coverage and gap immediately. Campaign calls run in parallel with staggered starts; confirmations are recorded only after the close stage. Basket conversions without a confirmed basket weight never enter this number.
           </p>
         </article>
 
         <article className="card agent-card">
           <div className="card-head">
             <span>Agent status</span>
-            <span className={`pill ${campaignState === 'running' ? 'pill-live' : campaignState === 'complete' ? 'pill-good' : ''}`}>
-              {campaignState}
+            <span className={`pill ${campaignState === 'planning' || campaignState === 'running' ? 'pill-live' : campaignState === 'complete' ? 'pill-good' : campaignState === 'error' ? 'pill-alert' : ''}`}>
+              {stateLabels[campaignState]}
             </span>
           </div>
           <div className="metric-grid">
-            <div className="metric"><strong>{completedCalls}</strong><span>calls made</span></div>
-            <div className="metric"><strong>{outcomes}</strong><span>outcomes</span></div>
+            <div className="metric"><strong>{startedCalls}{totalCalls ? `/${totalCalls}` : ''}</strong><span>calls started</span></div>
+            <div className="metric"><strong>{completedCalls}</strong><span>calls closed</span></div>
             <div className="metric"><strong>{securedToday.toFixed(1)}t</strong><span>secured today</span></div>
             <div className="metric"><strong>{pendingExceptions.length}</strong><span>approvals</span></div>
           </div>
+          {(campaignState === 'planning' || campaignState === 'running' || campaignState === 'complete') && (
+            <div className="sim-status" aria-live="polite">
+              <span className="pill pill-live">sim clock {formatSimClock(simTime)}</span>
+              <span>{activeCalls.length} live call{activeCalls.length === 1 ? '' : 's'} · {outcomes} outcomes · {CAMPAIGN_ACCELERATION}× accelerated playback</span>
+              {planSummary && <span className="muted">{planSummary}</span>}
+            </div>
+          )}
+
+          {campaignState === 'planning' && (
+            <div className="state-box state-loading" role="status">
+              <span className="skeleton-line" />
+              <span className="skeleton-line short" />
+              <p>Agent is planning the campaign from the deterministic seed…</p>
+            </div>
+          )}
+
+          {campaignState === 'error' && (
+            <div className="state-box state-error" role="alert">
+              <strong>Campaign failed to start</strong>
+              <p>{campaignError ?? 'The campaign runner returned an error. No supply numbers were changed.'}</p>
+            </div>
+          )}
+
           <p className="helper">
             {campaignState === 'idle'
               ? 'The campaign is idle. One press starts the autonomous call sequence; no presenter clicks through farmers.'
-              : campaignState === 'running'
-                ? 'The agent is choosing farmers by district gap, harvest window, and side-selling risk. Outcomes stream in on the Agent tab.'
-                : 'This run is complete. The agent held quantity conflicts and basket ambiguity for human approval.'}
+              : campaignState === 'planning'
+                ? 'Loading the campaign plan, district gaps, harvest windows, risk scores, and expected tonnes.'
+                : campaignState === 'running'
+                  ? 'The agent is running staggered parallel calls. Each simulated call has ringing, greeting/respect, quantity, basket clarification, day/gate, and close stages; confirmed tonnes move the verdict only after close.'
+                  : campaignState === 'error'
+                    ? 'Retry starts a clean deterministic campaign; the previous records were reset.'
+                    : 'This run is complete. Confirmed and partial tonnes are counted; price/reward, conflict, and side-selling approvals are waiting for a human. Unreachable, callback, and declined outcomes are shown with their follow-up calls.'}
           </p>
-          <button className="button primary" onClick={onRunAgent} disabled={campaignState === 'running'}>
-            {campaignState === 'idle' ? 'Run agent' : campaignState === 'running' ? 'Agent running…' : 'Run again'}
+          <button className="button primary" onClick={onRunAgent} disabled={busy}>
+            {campaignState === 'idle'
+              ? 'Run agent'
+              : campaignState === 'planning'
+                ? 'Planning…'
+                : campaignState === 'running'
+                  ? 'Agent running…'
+                  : campaignState === 'error'
+                    ? 'Retry campaign'
+                    : 'Run again'}
           </button>
         </article>
 
@@ -112,36 +172,61 @@ export default function HomeView({
             <span>Exceptions needing approval</span>
             <span className="pill">{pendingExceptions.length} open</span>
           </div>
+          <p className="helper exception-scope">
+            Only true human approvals reach this queue: price/reward support, quantity conflicts, and side-selling interventions. Basket ambiguity stays with the aggregator.
+          </p>
           {pendingExceptions.length === 0 ? (
-            <p className="empty">No human tasks. The agent only escalates ambiguity that changes counted supply.</p>
+            <p className="empty">No human tasks right now. The agent only escalates true approvals that change counted supply.</p>
           ) : (
             <ul className="exception-list">
               {pendingExceptions.map((item) => (
                 <li key={item.id}>
-                  <div>
-                    <strong>{item.farmerName}</strong>
+                  <div className="exception-body">
+                    <div className="exception-head">
+                      <span className="pill exception-type">{exceptionTypeLabels[item.type]}</span>
+                      <strong>{item.farmerName}</strong>
+                    </div>
                     <span>{item.issue}</span>
-                    <span>{item.district} · {item.clusterName} · {item.tonnesAtStake.toFixed(2)}t at stake</span>
+                    {item.detail && <span>{item.detail}</span>}
+                    <span>{item.district} · {item.clusterName} · {item.tonnesAtStake.toFixed(2)}t at stake{item.rewardAmount ? ` · ₦${item.rewardAmount.toLocaleString()} reward` : ''}</span>
+                    <span className="exception-recommendation">Agent recommendation: {item.recommendation}</span>
                   </div>
                   <div className="exception-actions">
                     <button onClick={() => onApproveException(item.id)}>Approve</button>
-                    <button className="ghost" onClick={() => onRejectException(item.id)}>Reject</button>
+                    <button className="ghost" onClick={() => onDismissException(item.id)}>Dismiss</button>
                   </div>
                 </li>
               ))}
             </ul>
+          )}
+          {resolvedExceptions.length > 0 && (
+            <div className="resolved-block">
+              <div className="card-head"><span>Resolved this run</span><span className="muted">{resolvedExceptions.length}</span></div>
+              <ul className="resolved-list">
+                {resolvedExceptions.map((item) => (
+                  <li key={item.id}>
+                    <div>
+                      <strong>{item.farmerName}</strong>
+                      <span>{item.issue}</span>
+                      {item.decision && <span>{item.decision}</span>}
+                    </div>
+                    <span className={`pill ${item.status === 'approved' ? 'pill-good' : ''}`}>{item.status}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </article>
       </div>
 
       <div className="home-secondary">
         <article className="card">
-          <div className="card-head"><span>Daily demand vs committed</span><span className="muted">D+1 → D+14</span></div>
+          <div className="card-head"><span>Daily demand vs committed</span><span className="muted">D+1 → D+14 · live</span></div>
           <div className="chart-wrap">
-            <div className="chart-axis" aria-hidden="true"><span>70t</span><span>0t</span></div>
+            <div className="chart-axis" aria-hidden="true"><span>{chartMax}t</span><span>0t</span></div>
             <div className="chart-plot">
               <div className="mini-chart" role="group" aria-label="Daily committed supply versus demand, tonnes">
-                {demand.map((day) => (
+                {demandDays.map((day) => (
                   <button
                     type="button"
                     key={day.day}
@@ -154,13 +239,13 @@ export default function HomeView({
                     onBlur={() => setChartDay(null)}
                     onClick={() => setChartDay(day.day)}
                   >
-                    <span className="mini-fill" style={{ height: `${(day.committed / 70) * 100}%` }} />
-                    <span className="mini-outline" style={{ height: `${(day.demand / 70) * 100}%` }} />
+                    <span className="mini-fill" style={{ height: `${(day.committed / chartMax) * 100}%` }} />
+                    <span className="mini-outline" style={{ height: `${(day.demand / chartMax) * 100}%` }} />
                   </button>
                 ))}
               </div>
               <div className="mini-days" aria-hidden="true">
-                {demand.map((day) => <span key={day.day}>{day.day}</span>)}
+                {demandDays.map((day) => <span key={day.day}>{day.day}</span>)}
               </div>
             </div>
           </div>
@@ -178,9 +263,9 @@ export default function HomeView({
         </article>
 
         <article className="card">
-          <div className="card-head"><span>Where the gap sits</span><span className="muted">district coverage</span></div>
+          <div className="card-head"><span>Where the gap sits</span><span className="muted">live district coverage</span></div>
           <ul className="district-list">
-            {districtRows.map((row) => (
+            {districts.map((row) => (
               <li key={row.district}>
                 <span>{row.district}</span>
                 <span className="track"><span style={{ width: `${row.fill * 100}%` }} /></span>

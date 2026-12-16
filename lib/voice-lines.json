@@ -1,34 +1,46 @@
 {
   "Yoruba": {
-    "intro": "Pẹ̀lẹ̀ o. Jẹ́ ká sọ̀rọ̀ nípa ẹ̀so tomato rẹ.",
-    "quantity": "Iye ẹ̀so tomato wo ni o ní? Sọ àwọn tọ́nnì tàbí àwọn àpò.",
-    "basket": "Àpò kan wúwo kilógramù mélòó?",
-    "confirm": "Ṣé o faramọ iye tọ́nnì tí a sọ?",
-    "window": "Ọjọ́ wo ni ọkọ̀ yèè wà láti gbé ẹ̀so rẹ?",
-    "gate": "Àkókò wo ni ó yẹ fún ìfilọ̀lé sí ibi ilé-iṣẹ́?"
+    "greeting": "Ẹ káàárọ̀ o. Ẹ kú ilé, ẹ kú ọmọ. Ẹ jọ̀wọ́ ẹ gbọ́ mi lẹ́nu — mo ń pè yín láti ilé-iṣẹ́ ẹ̀pọ̀ tomato.",
+    "intro": "Ẹ káàárọ̀ o. Ẹ kú ilé, ẹ kú ọmọ. Ẹ jọ̀wọ́ ẹ gbọ́ mi lẹ́nu — mo ń pè yín láti ilé-iṣẹ́ ẹ̀pọ̀ tomato.",
+    "quantity": "Ẹ jọ̀wọ́, iye ẹ̀so tomato meloo ni ẹ ní — ní tọ́nnì tàbí ní àpò?",
+    "basket": "Ẹ jọ̀wọ́, ẹ sọ bí àpò kan ṣe wúwo tó ní kílògrámù.",
+    "confirm": "Ẹ jọ̀wọ́, ẹ jẹ́rìí iye tọ́nnì tí a sọ.",
+    "window": "Ẹ jọ̀wọ́, ẹ sọ ọjọ́ tí ẹ máa gbé ẹ̀so náà wá.",
+    "gate": "Ẹ jọ̀wọ́, ẹ sọ àkókò tí ó bá yín fún ìfilọ̀lé sí ilé-iṣẹ́.",
+    "close": "Ẹ ṣé púpọ̀ fún àkókò yín, ẹ kú ilé. Olúrun máa bù àlàáfíà fún yín.",
+    "backchannel": "Ẹ ń gbọ́ mi dáadáa, ẹ ṣé."
   },
   "Hausa": {
-    "intro": "Sannu. Mu yi magana game da girbin tumatir naka.",
-    "quantity": "Kana tsammani girbi nawa? Faɗi tan ko kwanti.",
-    "basket": "Kwanti guda ɗaya yana da kilo nawa?",
-    "confirm": "Ka tabbatar da adadin tan da muka faɗa.",
-    "window": "Wane rana za a yi girbin ka?",
-    "gate": "Wane lokaci ya dace da kaiwa a masana’anta?"
+    "greeting": "Barka da rana. Sannu da girmamawa, ya kuke? Ina gida da iyali? Na kira ne daga masana’antar tumatir.",
+    "intro": "Barka da rana. Sannu da girmamawa, ya kuke? Ina gida da iyali? Na kira ne daga masana’antar tumatir.",
+    "quantity": "Don Allah, ko za ku iya gaya mini adadin tumatir da kuke da shi? A tan ko a kwanti?",
+    "basket": "Don Allah, kwanti ɗaya yana da kilo nawa?",
+    "confirm": "Don Allah, ku tabbatar mini da adadin tan da muka lissafa.",
+    "window": "Don Allah, wace rana kuke shirin girbin tumatir ɗin?",
+    "gate": "Don Allah, wane lokaci ne ya fi muku dacewa don kaiwa masana’anta?",
+    "close": "Na gode da lokacinku, Allah ya ba da sauki. Sai anjima.",
+    "backchannel": "To, na ji ku, don Allah."
   },
   "Igbo": {
-    "intro": "Ndeewo. Ka anyị kwuo banyere ihe ọkụkụ ị na-atụ anya ịkpụ.",
-    "quantity": "Ị na-atụ anya tọn ole ma ọ bụ nkata ole?",
-    "basket": "Nkata ọ bụla dị arọ kilogram ole?",
-    "confirm": "Kwado tọn ole anyị gbakọrọ.",
-    "window": "Ụbọchị ole ka ị ga-egbutu?",
-    "gate": "Oge ole ka ọ dabara maka nnọpụta ụlọ ọrụ?"
+    "greeting": "Ndeewo, nna ma ọ bụ nne. Ụtụtụ ọma. Kedu ka ị mere? Ina ezinaụlọ? Daalụ maka oge gị — ana m akpọ gị site n’ụlọ ọrụ tomato paste.",
+    "intro": "Ndeewo, nna ma ọ bụ nne. Ụtụtụ ọma. Kedu ka ị mere? Ina ezinaụlọ? Daalụ maka oge gị — ana m akpọ gị site n’ụlọ ọrụ tomato paste.",
+    "quantity": "Biko, ole tọn ma ọ bụ ole nkata tomato ị na-atụ anya ịkpụ?",
+    "basket": "Biko, otu nkata na-adị kilogram ole?",
+    "confirm": "Biko, kwado tọn ole anyị gbakọrọ.",
+    "window": "Biko, ụbọchị ole ka ị ga-egbutu ya?",
+    "gate": "Biko, oge ole ka ọ ga-adịrị gị mma maka iweta ya n’ụlọ ọrụ?",
+    "close": "Daalụ nna ma ọ bụ nne maka oge gị, Chukwu gozie gị. Ka ọ dị echi.",
+    "backchannel": "Ọ dị mma nna, ana m ege ntị."
   },
   "Pidgin": {
-    "intro": "How far. Make we talk about the tomato harvest wey you dey expect.",
-    "quantity": "How many tonne or basket you dey expect?",
-    "basket": "One basket dey weigh how many kilo?",
-    "confirm": "Abeg, you agree with the tonne wey we calculate?",
-    "window": "Which day you go ready make dem carry am?",
-    "gate": "Which time go fit work for factory drop-off?"
+    "greeting": "Good morning, sir or ma. Sorry for disturbing you. I dey call from the tomato paste factory. How you and your family dey?",
+    "intro": "Good morning, sir or ma. Sorry for disturbing you. I dey call from the tomato paste factory. How you and your family dey?",
+    "quantity": "Abeg, sir or ma, how many tonne or basket of tomato you dey expect?",
+    "basket": "Abeg, sir or ma, one basket dey weigh how many kilo?",
+    "confirm": "Abeg, sir or ma, you agree with the tonne wey we calculate?",
+    "window": "Which day, sir or ma, you go ready make dem carry am?",
+    "gate": "Which time, sir or ma, go fit work for factory drop-off?",
+    "close": "Thank you, sir or ma, for your time. God bless you. I go call you back if needed.",
+    "backchannel": "Okay, sir or ma, I dey listening."
   }
 }

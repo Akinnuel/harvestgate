@@ -1,0 +1,7 @@
+Fix HarvestGate voice for phone-first demo. Current problem: components/CallSimulator.tsx loads Meta MMS in-browser with dtype fp32, no timeout, and the build ships a ~21MB WASM runtime; on mobile data this can hang or eat data.
+
+Required fix:
+1. Pre-generate the fixed demo lines (intro, quantity, basket, confirm, window, gate) for Yoruba, Hausa and Pidgin using the already-installed @huggingface/transformers in Node on this machine (Xenova/mms-tts-yor, -hau, -pcm; use quantized dtype if supported). Save small audio files under public/audio/ (wav or mp3, keep each file small; 16kHz mono is fine). Write a reproducible script scripts/generate-voice.mjs and document it in README. If generation for a language fails, report it and keep text fallback for that language; do not fake audio.
+2. Change CallSimulator speak flow: play the pre-generated file for the current question/language instantly; browser speechSynthesis only as fallback; text always shown. Remove the in-browser @huggingface/transformers import entirely so the WASM runtime leaves the client bundle. Igbo stays speechSynthesis/text fallback, disclosed.
+3. Also improve the Yoruba/Hausa/Pidgin local lines if they are unnatural, keeping them short and plain; note in README that lines need native-speaker review before real deployment.
+4. Run npm run build, verify bundle no longer includes the ort WASM, verify audio files exist and are referenced, commit with a clear message. Do not deploy; report files, sizes, build result, and any language that failed.

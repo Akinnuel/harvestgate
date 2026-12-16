@@ -23,6 +23,13 @@ export const TRUCK_CAPACITY_TONNES = 10;
 export const SLOT_CAPACITY_TRUCKS = 8;
 export const TOTAL_DEMAND_TONNES = 720;
 
+export const DISTRICT_DEMAND_SHARE: Record<string, number> = {
+  'Ilorin West': 0.31,
+  'Enugu East': 0.24,
+  'Kano North': 0.26,
+  'Warri South': 0.19,
+};
+
 export const clusters: Cluster[] = [
   { id: 'C01', name: 'Asa North', district: 'Ilorin West', aggregator: 'Aggregator Bode (dummy)' },
   { id: 'C02', name: 'Oke-Oyi', district: 'Ilorin West', aggregator: 'Aggregator Tunde (dummy)' },
@@ -108,20 +115,85 @@ export const initialRecords: SupplyRecord[] = Array.from({ length: 22 }, (_, i) 
     harvestDay: farmer.harvestWindow.startDay,
     windowLabel: `D+${farmer.harvestWindow.startDay} to D+${farmer.harvestWindow.endDay}`,
     language: farmer.language,
-    confidence: needsReview ? 0.58 : conflict ? 0.62 : 0.91,
-    status: needsReview ? 'needs_review' : conflict ? 'conflict' : 'confirmed',
+    confidence: conflict ? 0.62 : needsReview ? 0.58 : 0.91,
+    status: conflict ? 'conflict' : needsReview ? 'needs_review' : 'confirmed',
     source: 'seed',
     extractionMode: 'deterministic',
-    notes: needsReview
-      ? ['Seed dummy record: short answer on quantity; queued for aggregator review.']
-      : conflict
-        ? ['Seed dummy record: second call gave a different quantity; excluded until resolved.']
+    notes: conflict
+      ? ['Seed dummy record: second call gave a different quantity; excluded until resolved.']
+      : needsReview
+        ? ['Seed dummy record: short answer on quantity; queued for aggregator review.']
         : ['Seed dummy record: voice confirmation captured.'],
     duplicateOf: conflict ? 'SR-003' : undefined,
     previousTonnes: conflict ? 2.15 : undefined,
+    countsTowardVerdict: false,
     createdAt: 1_760_000_000_000 + i * 3_600_000,
   };
 });
+
+function confirmedExtraRecords(records: SupplyRecord[]) {
+  return records.filter((record) => record.status === 'confirmed' && record.countsTowardVerdict);
+}
+
+export interface LiveVerdict {
+  totalDemand: number;
+  committed: number;
+  coverage: number;
+  gap: number;
+  securedToday: number;
+  verdict: string;
+}
+
+export function liveVerdict(records: SupplyRecord[]): LiveVerdict {
+  const totalDemand = Number(demand.reduce((sum, day) => sum + day.demand, 0).toFixed(1));
+  const securedToday = Number(
+    confirmedExtraRecords(records)
+      .reduce((sum, record) => sum + record.tonnes, 0)
+      .toFixed(2),
+  );
+  const committed = Number((committedTotal + securedToday).toFixed(1));
+  const coverage = committed / totalDemand;
+  const gap = Math.max(0, totalDemand - committed);
+  const verdict = coverage >= 0.95 ? 'Supply secured' : coverage >= 0.85 ? 'Nearly there' : coverage >= 0.7 ? 'At risk' : 'Not enough';
+  return { totalDemand, committed, coverage, gap, securedToday, verdict };
+}
+
+export interface DistrictSummary {
+  district: string;
+  demand: number;
+  committed: number;
+  fill: number;
+  gap: number;
+}
+
+export function districtSummaryRows(records: SupplyRecord[]): DistrictSummary[] {
+  const totalDemand = demand.reduce((sum, day) => sum + day.demand, 0);
+  const extra = confirmedExtraRecords(records);
+  return DISTRICTS.map((district) => {
+    const districtDemand = totalDemand * DISTRICT_DEMAND_SHARE[district.name];
+    const baseline = demand.reduce((sum, day) => sum + day.byDistrict[district.name], 0);
+    const added = extra.filter((record) => record.district === district.name).reduce((sum, record) => sum + record.tonnes, 0);
+    const committed = baseline + added;
+    return {
+      district: district.name,
+      demand: districtDemand,
+      committed,
+      fill: Math.min(1, committed / districtDemand),
+      gap: Math.max(0, districtDemand - committed),
+    };
+  }).sort((a, b) => b.gap - a.gap || a.district.localeCompare(b.district));
+}
+
+export function liveDemandDays(records: SupplyRecord[]): DemandDay[] {
+  const extraByDay = new Map<number, number>();
+  confirmedExtraRecords(records).forEach((record) => {
+    extraByDay.set(record.harvestDay, (extraByDay.get(record.harvestDay) ?? 0) + record.tonnes);
+  });
+  return demand.map((day) => ({
+    ...day,
+    committed: Number((day.committed + (extraByDay.get(day.day) ?? 0)).toFixed(1)),
+  }));
+}
 
 export function riskScore(farmer: Farmer) {
   const delayed = farmer.paymentDelayFlag ? 0.36 : 0;

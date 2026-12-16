@@ -27,3 +27,12 @@ Google option is Gemini Live API native audio (gemini-4-live): speech-to-speech 
 Bake-off before locking: Gemini Live vs YarnGPT pipeline, judged by Emmanuel's ear per language + measured turn latency.
 Latency rules either way: stream everything (mic frames up continuously, partial transcripts, LLM tokens streamed, TTS starts on first sentence), aggressive end-of-speech detection (~300-500ms silence), short agent replies, pre-generated greeting/backchannels ("mm", "okay") to mask thinking, warm persistent connection opened before call starts, server region closest to user, no per-turn connection setup.
 Target: first audio back within ~700ms of farmer finishing; under 1s feels live, over 1.5s feels like a walkie-talkie.
+
+## Telephony number (Emmanuel point 4, 2026-12-15)
+Free real Nigerian number: effectively none. Cheapest real route is Africa's Talking Nigeria: regular number free setup on other telcos, NGN7,000/mo +VAT (MTN NGN6,000 setup, NGN10,000/mo), outgoing NGN15/min other telcos, NGN20 MTN, incoming NGN5/min. 100 farmers x 2min = NGN3,000-4,000 in minutes. Twilio: no Nigerian voice numbers, US number on $15 trial, calling Nigeria ~$0.23/min, foreign caller ID farmers may not answer. WhatsApp business-initiated calling excluded from +234 numbers, and needs smartphone/data anyway. Demo needs no number: browser live call + simulated dialling, disclosed. Ask in video: telecom/voice partner credits + fine-tuning.
+
+## Voice respect register (Emmanuel ear judge, 2026-12-16)
+YarnGPT Hausa and Igbo really good; Yoruba needs fine-tuning (supports fine-tuning ask). Agent must speak with respect as to an elder even if same age: Yoruba honorific e/ẹ forms, proper greetings before business, Hausa respectful address, Igbo nna/nne style respect, Pidgin sir/ma. No blunt first-name or peer tone. Apply to live system instruction and all fixed lines.
+
+## Spitch Yoruba verdict (2026-12-16)
+Emmanuel ear-judged Spitch Yoruba (Sade/Segun, tone-marked elder text) better than YarnGPT Yoruba. Warm latency ~1.3-3s vs YarnGPT 4.7s first byte. Provider split: Gemini Live conversation, Spitch Yoruba TTS, YarnGPT Hausa/Igbo strong. Spitch key in Secure Vault; app needs SPITCH_API_KEY in Vercel env.
