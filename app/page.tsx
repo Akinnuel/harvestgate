@@ -9,16 +9,15 @@ import ExceptionsView from '@/components/ExceptionsView';
 import FarmerSheetView from '@/components/FarmerSheetView';
 import OperationsSundayView from '@/components/OperationsSundayView';
 import SettingsView from '@/components/SettingsView';
-import { farmers as seedFarmers } from '@/lib/data';
 import {
-  DEFAULT_SETTINGS,
-  SUNDAY_ACCELERATION,
+  WEEK_DURATION_MS,
+  advanceContinuousState,
   buildOperations,
-  callOutcomeRecord,
-  initialSundayRecords,
+  campaignEndSim,
+  createFreshState,
   normalizeSettings,
   planCampaign,
-  rotateFarmersToNextWeek,
+  seedExceptions,
   settingsDistrictRows,
   settingsVerdict,
 } from '@/lib/sunday';
@@ -31,12 +30,10 @@ import {
   type StorageStatus,
 } from '@/lib/storage';
 import type {
-  OrchestratedCall,
   PersistedState,
   PlantSettings,
   RewardReceipt,
   SheetFarmer,
-  SundayException,
   SupplyRecord,
 } from '@/lib/types';
 
@@ -51,51 +48,39 @@ const navigation: Array<{ id: View; label: string; short: string }> = [
   { id: 'settings', label: 'Settings', short: 'Settings' },
 ];
 
-function seedExceptions(records: SupplyRecord[]): SundayException[] {
-  return records
-    .filter((record) => record.status === 'conflict')
-    .map((record) => ({
-      id: `EX-SEED-${record.id}`,
-      type: 'conflict',
-      farmerId: record.farmerId,
-      farmerName: record.farmerName,
-      district: record.district,
-      clusterName: record.clusterName,
-      issue: `Conflicting quantity: sheet expected ${(seedFarmers.find((farmer) => farmer.id === record.farmerId)?.expectedYieldTonnes ?? record.tonnes / 0.85).toFixed(2)}t versus call read-back ${record.tonnes.toFixed(2)}t`,
-      detail: 'Row excluded from confirmed supply until a human decides.',
-      tonnesAtStake: record.tonnes,
-      recommendation: 'Approve the conservative read-back or dismiss until reweighed.',
-      status: 'pending',
-      harvestDay: record.harvestDay,
-    }));
-}
-
 export default function Page() {
   const [view, setView] = useState<View>('home');
-  const [settings, setSettings] = useState<PlantSettings>(DEFAULT_SETTINGS);
-  const [farmers, setFarmers] = useState<SheetFarmer[]>(seedFarmers);
-  const [records, setRecords] = useState<SupplyRecord[]>(initialSundayRecords);
-  const [rewards, setRewards] = useState<RewardReceipt[]>([]);
-  const [exceptions, setExceptions] = useState<SundayException[]>(() => seedExceptions(initialSundayRecords()));
-  const [calls, setCalls] = useState<OrchestratedCall[]>([]);
-  const [simTime, setSimTime] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [paused, setPaused] = useState(false);
+  const [workspace, setWorkspace] = useState<PersistedState>(() => createFreshState());
   const [peepCallId, setPeepCallId] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [storageStatus, setStorageStatus] = useState<StorageStatus>(() => configuredStorageStatus());
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [resetting, setResetting] = useState(false);
-  const [campaignWeekOffset, setCampaignWeekOffset] = useState(0);
   const [visitorId, setVisitorId] = useState('');
 
-  const simTimeRef = useRef(0);
-  const processedCallIdsRef = useRef<Set<string>>(new Set());
-  const startedOnceRef = useRef(false);
   const latestSnapshotRef = useRef<PersistedState | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
+  const autoStartRef = useRef(false);
+
+  const settings = workspace.settings;
+  const farmers = workspace.farmers;
+  const records = workspace.records;
+  const rewards = workspace.rewards;
+  const exceptions = workspace.exceptions;
+  const calls = workspace.calls;
+  const simTime = workspace.simTime;
+  const running = workspace.running;
+  const paused = workspace.paused;
+  const campaignWeekOffset = workspace.campaignWeekOffset ?? 0;
+  const weekStartedAt = workspace.weekStartedAt ?? workspace.savedAt;
+  const backgroundCalls = workspace.backgroundCalls ?? [];
+  const backgroundRecords = workspace.backgroundRecords ?? [];
+  const backgroundExceptions = workspace.backgroundExceptions ?? [];
+  const backgroundSimTime = workspace.backgroundSimTime ?? 0;
+  const backgroundPrepared = workspace.backgroundPrepared ?? false;
+  const history = workspace.history ?? [];
 
   useEffect(() => {
     let cancelled = false;
@@ -103,32 +88,19 @@ export default function Page() {
       if (cancelled) return;
       setStorageStatus(status);
       setVisitorId(getVisitorId());
+      const now = Date.now();
       if (state) {
-        const campaignEnd = state.calls.length
-          ? Math.max(...state.calls.map((call) => call.outcome.recordedAtSim)) + 2
-          : 0;
-        const elapsedSim = state.running && !state.paused
-          ? Math.max(0, (Date.now() - state.savedAt) / 1000) * SUNDAY_ACCELERATION
-          : 0;
-        const resumedSim = Math.min(campaignEnd || state.simTime, state.simTime + elapsedSim);
-        setSettings(normalizeSettings(state.settings));
-        setFarmers(state.farmers);
-        setRecords(state.records);
-        setRewards(state.rewards);
-        setExceptions(state.exceptions);
-        setCalls(state.calls);
-        setSimTime(resumedSim);
-        simTimeRef.current = resumedSim;
-        processedCallIdsRef.current = new Set(state.processedCallIds);
-        // Agents keep working: resume a live campaign, or loop a completed one to next due week.
-        setRunning(state.calls.length > 0 && resumedSim < campaignEnd);
-        setPaused(state.paused);
-        setCampaignWeekOffset(state.campaignWeekOffset ?? 0);
-        startedOnceRef.current = state.calls.length > 0 && resumedSim < campaignEnd;
+        const resumed = advanceContinuousState(state, now);
+        setWorkspace(resumed);
         setLastSavedAt(state.savedAt);
-        setStorageMessage('Your workspace restored; agents kept working while you were away.');
+        setStorageMessage(
+          resumed.running
+            ? 'Your workspace restored; the current campaign resumed mid-work.'
+            : 'Your workspace restored; the current verdict stayed locked and the next-week queue resumed.',
+        );
       } else {
-        setStorageMessage('Welcome. Your seeded plant workspace is ready and agents are starting.');
+        setWorkspace(createFreshState(now));
+        setStorageMessage('Welcome. Your seeded plant workspace is ready; agents are mid-campaign.');
       }
       setHydrated(true);
     });
@@ -143,124 +115,63 @@ export default function Page() {
   }, []);
 
   const verdict = useMemo(() => settingsVerdict(records, settings), [records, settings]);
+  const backgroundVerdict = useMemo(() => settingsVerdict(backgroundRecords, settings), [backgroundRecords, settings]);
   const districts = useMemo(() => settingsDistrictRows(records, settings), [records, settings]);
   const truckloads = useMemo(() => buildOperations(records, settings), [records, settings]);
 
-  const startCampaign = useCallback((
-    sourceFarmers: SheetFarmer[],
-    sourceRecords: SupplyRecord[],
-    sourceSettings: PlantSettings,
-  ) => {
-    const planned = planCampaign(sourceFarmers, sourceRecords, sourceSettings);
-    processedCallIdsRef.current = new Set();
-    simTimeRef.current = 0;
-    setSimTime(0);
-    setCalls(planned.calls);
-    setExceptions(seedExceptions(sourceRecords));
-    setRecords(sourceRecords);
-    setRunning(true);
-    setPaused(false);
-    startedOnceRef.current = true;
-    setPeepCallId(null);
-    setStorageMessage(
-      planned.backupCalls.length > 0
-        ? `Auto-started from the weekly coverage gap trigger; ${planned.backupCalls.length} gap-fill backup call(s) queued to reach 95%.`
-        : 'Auto-started from the weekly coverage gap trigger.',
-    );
-  }, []);
+  const currentEnd = campaignEndSim(calls);
+  const currentRunning = !paused && running && simTime < currentEnd;
+  const backgroundEnd = campaignEndSim(backgroundCalls);
+  const backgroundRunning = !paused && !currentRunning && backgroundPrepared && backgroundSimTime < backgroundEnd;
+  const needsBackground = !paused && !currentRunning && !backgroundPrepared;
+  const active = currentRunning || backgroundRunning || needsBackground;
+  const nextBoundaryAt = weekStartedAt + WEEK_DURATION_MS;
 
-  // AUTO-START: no manual Run ignition exists. This runs once after hydration or reset.
+  // Fallback auto-start for a restored workspace that has no campaign calls yet.
   useEffect(() => {
-    if (!hydrated || startedOnceRef.current || running) return;
-    if (!verdict.autoTrigger) return;
-    startCampaign(farmers, records, settings);
-  }, [hydrated, running, verdict.autoTrigger, farmers, records, settings, startCampaign]);
-
-  // LOOP: completed campaign rolls to next due week so agents are always working.
-  useEffect(() => {
-    if (!hydrated || running || paused || calls.length === 0) return;
-    const campaignEnd = Math.max(...calls.map((call) => call.outcome.recordedAtSim)) + 2;
-    if (simTime < campaignEnd) return;
-    const timer = window.setTimeout(() => {
-      const nextFarmers = rotateFarmersToNextWeek(farmers);
-      const nextRecords = initialSundayRecords(nextFarmers);
-      setFarmers(nextFarmers);
-      setCampaignWeekOffset((current) => current + 1);
-      startedOnceRef.current = false;
-      startCampaign(nextFarmers, nextRecords, settings);
-      setStorageMessage('Next due week: agents rolled forward and are calling again.');
-    }, 12000);
-    return () => window.clearTimeout(timer);
-  }, [hydrated, running, paused, calls, simTime, farmers, settings, startCampaign]);
-
-  const processCallsUpTo = useCallback((nextSim: number) => {
-    calls.forEach((call) => {
-      if (call.outcome.recordedAtSim > nextSim || processedCallIdsRef.current.has(call.id)) return;
-      const farmer = farmers.find((item) => item.id === call.farmerId);
-      if (!farmer) return;
-      processedCallIdsRef.current.add(call.id);
-      const record = callOutcomeRecord(
-        call,
-        farmer,
-        Date.UTC(2026, 0, 5) + Math.round(call.outcome.recordedAtSim * 1000),
-      );
-      setRecords((currentRecords) => [
-        record,
-        ...currentRecords.filter((item) => item.farmerId !== record.farmerId),
-      ]);
-      if (call.exception) {
-        setExceptions((currentExceptions) => [
-          call.exception!,
-          ...currentExceptions.filter((item) => item.id !== call.exception!.id),
-        ]);
-      }
+    if (!hydrated || paused || calls.length > 0 || !verdict.autoTrigger || autoStartRef.current) return;
+    autoStartRef.current = true;
+    setWorkspace((prev) => {
+      if (prev.calls.length > 0) return prev;
+      const planned = planCampaign(prev.farmers, prev.records, prev.settings);
+      if (planned.calls.length === 0) return prev;
+      return {
+        ...prev,
+        calls: planned.calls,
+        simTime: 0,
+        running: true,
+        processedCallIds: prev.processedCallIds,
+        exceptions: seedExceptions(prev.records, prev.farmers),
+        savedAt: Date.now(),
+      };
     });
-  }, [calls, farmers]);
+  }, [hydrated, paused, calls.length, verdict.autoTrigger]);
 
+  // Fast clock for the current campaign (5x) and the next-week background queue (1x).
   useEffect(() => {
-    if (!running || paused || calls.length === 0) return;
-    const totalSimSeconds = Math.max(...calls.map((call) => call.outcome.recordedAtSim)) + 2;
-    const baseSim = simTimeRef.current;
-    const startedReal = performance.now();
-    let cancelled = false;
-
+    if (!hydrated || !active) return;
     const tick = () => {
-      if (cancelled) return;
-      const elapsedRealSeconds = (performance.now() - startedReal) / 1000;
-      const nextSim = Math.min(totalSimSeconds, baseSim + elapsedRealSeconds * SUNDAY_ACCELERATION);
-      simTimeRef.current = nextSim;
-      setSimTime(nextSim);
-      processCallsUpTo(nextSim);
-      if (nextSim >= totalSimSeconds) setRunning(false);
+      setWorkspace((prev) => advanceContinuousState(prev, Date.now()));
     };
     tick();
     const interval = window.setInterval(tick, 100);
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [running, paused, calls, processCallsUpTo]);
+    return () => window.clearInterval(interval);
+  }, [hydrated, active]);
 
-  const snapshot = useMemo<PersistedState>(() => ({
-    version: 4,
-    settings,
-    farmers,
-    records,
-    rewards,
-    exceptions,
-    calls,
-    simTime: Math.round(simTime * 10) / 10,
-    processedCallIds: Array.from(processedCallIdsRef.current),
-    running,
-    paused,
-    savedAt: Date.now(),
-    visitorId: visitorId || undefined,
-    campaignWeekOffset,
-  }), [settings, farmers, records, rewards, exceptions, calls, simTime, running, paused, visitorId, campaignWeekOffset]);
+  // Slow boundary timer: even when both queues are idle, transition exactly at the 7-day boundary.
+  useEffect(() => {
+    if (!hydrated || paused) return;
+    const delay = nextBoundaryAt - Date.now();
+    if (delay > 2_147_000_000) return;
+    const timer = window.setTimeout(() => {
+      setWorkspace((prev) => advanceContinuousState(prev, Date.now()));
+    }, Math.max(0, delay) + 250);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, paused, nextBoundaryAt]);
 
   useEffect(() => {
-    latestSnapshotRef.current = snapshot;
-  }, [snapshot]);
+    latestSnapshotRef.current = { ...workspace, visitorId: visitorId || workspace.visitorId };
+  }, [workspace, visitorId]);
 
   useEffect(() => {
     if (!hydrated || saveTimerRef.current !== null) return;
@@ -282,115 +193,123 @@ export default function Page() {
         setLastSavedAt(current.savedAt);
       });
     }, 700);
-  }, [hydrated, snapshot]);
+  }, [hydrated, workspace]);
 
   const saveSettings = useCallback((next: PlantSettings) => {
     const normalized = normalizeSettings(next);
-    setSettings(normalized);
+    setWorkspace((prev) => ({ ...prev, settings: normalized, savedAt: Date.now() }));
     setStorageMessage('Settings saved.');
   }, []);
 
   const saveFarmer = useCallback((next: SheetFarmer) => {
-    setFarmers((current) => current.map((farmer) => (farmer.id === next.id ? next : farmer)));
+    setWorkspace((prev) => ({
+      ...prev,
+      farmers: prev.farmers.map((farmer) => (farmer.id === next.id ? next : farmer)),
+      savedAt: Date.now(),
+    }));
     setStorageMessage('Farmer row saved.');
   }, []);
 
   const addFarmer = useCallback((next: SheetFarmer) => {
-    setFarmers((current) => [next, ...current]);
+    setWorkspace((prev) => ({ ...prev, farmers: [next, ...prev.farmers], savedAt: Date.now() }));
     setStorageMessage('Farmer row added.');
   }, []);
 
-  const issueTaskReward = useCallback((task: SundayException, resolvedAt: number) => {
-    if (!task.rewardAmount) return;
-    const receipt: RewardReceipt = {
-      id: `MOMO-${task.id}`,
-      farmerId: task.farmerId,
-      farmerName: task.farmerName,
-      amountNaira: task.rewardAmount,
-      reason: `${task.type.replace('-', ' ')} approval`,
-      issuedAt: resolvedAt,
-      state: 'settled',
-    };
-    setRewards((current) => [receipt, ...current.filter((item) => item.id !== receipt.id)]);
+  const resolveException = useCallback((id: string, decision: 'approved' | 'dismissed') => {
+    setWorkspace((prev) => {
+      const task = prev.exceptions.find((item) => item.id === id);
+      if (!task || task.status !== 'pending') return prev;
+      const resolvedAt = Date.now();
+      const farmer = prev.farmers.find((item) => item.id === task.farmerId);
+      const harvestDay = task.harvestDay ?? farmer?.harvestWindow.startDay ?? 1;
+      let nextRecords = prev.records;
+      let nextRewards = prev.rewards;
+      let decisionText: string;
+
+      if (decision === 'dismissed') {
+        nextRecords = prev.records.map((record) =>
+          record.farmerId === task.farmerId && !['confirmed', 'partial'].includes(record.status)
+            ? { ...record, countsTowardVerdict: false, notes: [...record.notes, 'Human dismissed the exception; no tonnes confirmed.'] }
+            : record,
+        );
+        decisionText = 'Human dismissed; tonnes stay out of the verdict.';
+      } else if (farmer && task.type !== 'unreachable') {
+        const approved: SupplyRecord = {
+          id: `SR-APPROVED-${task.id}`,
+          farmerId: farmer.id,
+          farmerName: farmer.name,
+          clusterId: farmer.clusterId,
+          clusterName: farmer.clusterName,
+          district: farmer.district,
+          crop: farmer.crop,
+          tonnes: task.tonnesAtStake,
+          harvestDay,
+          windowLabel: `D+${harvestDay}`,
+          language: farmer.language,
+          confidence: 0.88,
+          status: 'confirmed',
+          source: 'escalation',
+          extractionMode: 'deterministic',
+          notes: [`Human approved ${task.type.replace('-', ' ')} exception; confirmed after approval.`],
+          countsTowardVerdict: true,
+          expectedBaskets: farmer.expectedBaskets,
+          basketKg: farmer.basketKg,
+          harvestDate: farmer.harvestDate,
+          priceAskedPerTonne: task.priceAskedPerTonne,
+          priceAgreedPerTonne: task.priceAskedPerTonne ?? prev.settings.maxHaggleCeilingPerTonne,
+          createdAt: resolvedAt,
+        };
+        nextRecords = [approved, ...prev.records.filter((record) => record.farmerId !== farmer.id)];
+        if ((task.type === 'price-reward' || task.type === 'side-selling') && task.rewardAmount) {
+          const receipt: RewardReceipt = {
+            id: `MOMO-${task.id}`,
+            farmerId: task.farmerId,
+            farmerName: task.farmerName,
+            amountNaira: task.rewardAmount,
+            reason: `${task.type.replace('-', ' ')} approval`,
+            issuedAt: resolvedAt,
+            state: 'settled',
+          };
+          nextRewards = [receipt, ...prev.rewards.filter((item) => item.id !== receipt.id)];
+        }
+        decisionText = `Human approved; ${task.tonnesAtStake.toFixed(2)}t confirmed.`;
+      } else {
+        nextRecords = prev.records.map((record) =>
+          record.farmerId === task.farmerId
+            ? { ...record, status: 'callback', countsTowardVerdict: false, notes: [...record.notes, 'Human approved aggregator follow-up; still not confirmed.'] }
+            : record,
+        );
+        decisionText = 'Human approved; aggregator follow-up queued.';
+      }
+
+      return {
+        ...prev,
+        records: nextRecords,
+        rewards: nextRewards,
+        exceptions: prev.exceptions.map((item) => item.id === id
+          ? { ...item, status: decision, decision: decisionText, resolvedAt }
+          : item),
+        savedAt: resolvedAt,
+      };
+    });
   }, []);
 
-  const resolveException = useCallback((id: string, decision: 'approved' | 'dismissed') => {
-    const task = exceptions.find((item) => item.id === id);
-    if (!task || task.status !== 'pending') return;
-    const resolvedAt = Date.now();
-    const farmer = farmers.find((item) => item.id === task.farmerId);
-    const harvestDay = task.harvestDay ?? farmer?.harvestWindow.startDay ?? 1;
-
-    if (decision === 'dismissed') {
-      setRecords((current) => current.map((record) =>
-        record.farmerId === task.farmerId && !['confirmed', 'partial'].includes(record.status)
-          ? { ...record, countsTowardVerdict: false, notes: [...record.notes, 'Human dismissed the exception; no tonnes confirmed.'] }
-          : record,
-      ));
-      setExceptions((current) => current.map((item) => item.id === id
-        ? { ...item, status: 'dismissed', decision: 'Human dismissed; tonnes stay out of the verdict.', resolvedAt }
-        : item));
-      return;
-    }
-
-    if (farmer && task.type !== 'unreachable') {
-      const approved: SupplyRecord = {
-        id: `SR-APPROVED-${task.id}`,
-        farmerId: farmer.id,
-        farmerName: farmer.name,
-        clusterId: farmer.clusterId,
-        clusterName: farmer.clusterName,
-        district: farmer.district,
-        crop: farmer.crop,
-        tonnes: task.tonnesAtStake,
-        harvestDay,
-        windowLabel: `D+${harvestDay}`,
-        language: farmer.language,
-        confidence: 0.88,
-        status: 'confirmed',
-        source: 'escalation',
-        extractionMode: 'deterministic',
-        notes: [`Human approved ${task.type.replace('-', ' ')} exception; confirmed after approval.`],
-        countsTowardVerdict: true,
-        expectedBaskets: farmer.expectedBaskets,
-        basketKg: farmer.basketKg,
-        harvestDate: farmer.harvestDate,
-        priceAskedPerTonne: task.priceAskedPerTonne,
-        priceAgreedPerTonne: task.priceAskedPerTonne ?? settings.maxHaggleCeilingPerTonne,
-        createdAt: resolvedAt,
-      };
-      setRecords((current) => [approved, ...current.filter((record) => record.farmerId !== farmer.id)]);
-      if (task.type === 'price-reward' || task.type === 'side-selling') issueTaskReward(task, resolvedAt);
-    } else {
-      setRecords((current) => current.map((record) => record.farmerId === task.farmerId
-        ? { ...record, status: 'callback', countsTowardVerdict: false, notes: [...record.notes, 'Human approved aggregator follow-up; still not confirmed.'] }
-        : record));
-    }
-
-    setExceptions((current) => current.map((item) => item.id === id
-      ? { ...item, status: 'approved', decision: `Human approved; ${task.type === 'unreachable' ? 'aggregator follow-up queued.' : `${task.tonnesAtStake.toFixed(2)}t confirmed.`}`, resolvedAt }
-      : item));
-  }, [exceptions, farmers, issueTaskReward, settings.maxHaggleCeilingPerTonne]);
+  const togglePause = useCallback(() => {
+    setWorkspace((prev) => ({ ...prev, paused: !prev.paused, savedAt: Date.now() }));
+  }, []);
 
   const resetWorkspace = useCallback(async () => {
     setResetting(true);
     setStorageMessage('Resetting workspace…');
     const status = await clearPersistedState();
     setStorageStatus(status);
-    const nextSettings = DEFAULT_SETTINGS;
-    const nextFarmers = seedFarmers;
-    const nextRecords = initialSundayRecords();
-    setSettings(nextSettings);
-    setFarmers(nextFarmers);
-    setRecords(nextRecords);
-    setRewards([]);
-    setCampaignWeekOffset(0);
-    setExceptions(seedExceptions(nextRecords));
-    startedOnceRef.current = false;
-    startCampaign(nextFarmers, nextRecords, nextSettings);
+    autoStartRef.current = false;
+    setWorkspace(createFreshState(Date.now()));
+    setPeepCallId(null);
+    setLastSavedAt(null);
     setResetting(false);
-    setStorageMessage('Workspace reset; campaign auto-started again.');
-  }, [startCampaign]);
+    setStorageMessage('Workspace reset; campaign resumed mid-work.');
+  }, []);
 
   const recoverWorkspace = useCallback(async () => {
     try {
@@ -405,7 +324,9 @@ export default function Page() {
     }
   }, []);
 
-  const busy = running;
+  const daysUntilBoundary = hydrated
+    ? Math.max(0, Math.ceil((nextBoundaryAt - Date.now()) / 86_400_000))
+    : null;
 
   return (
     <div className="app-shell">
@@ -451,6 +372,15 @@ export default function Page() {
               exceptions={exceptions}
               settings={settings}
               truckloads={truckloads}
+              backgroundVerdict={backgroundVerdict}
+              backgroundCalls={backgroundCalls}
+              backgroundSimTime={backgroundSimTime}
+              backgroundExceptions={backgroundExceptions}
+              backgroundPrepared={backgroundPrepared}
+              backgroundRunning={backgroundRunning}
+              history={history}
+              daysUntilBoundary={daysUntilBoundary}
+              weekStartedAt={weekStartedAt}
             />
           )}
           {view === 'calls' && (
@@ -461,9 +391,14 @@ export default function Page() {
               paused={paused}
               settings={settings}
               peepCallId={peepCallId}
-              onTogglePause={() => setPaused((current) => !current)}
+              onTogglePause={togglePause}
               onPeep={setPeepCallId}
               onClosePeep={() => setPeepCallId(null)}
+              backgroundCalls={backgroundCalls}
+              backgroundSimTime={backgroundSimTime}
+              backgroundPrepared={backgroundPrepared}
+              backgroundRunning={backgroundRunning}
+              campaignWeekOffset={campaignWeekOffset}
             />
           )}
           {view === 'farmers' && (
@@ -491,7 +426,7 @@ export default function Page() {
 
       <footer>
         <span>
-          HarvestGate · 1,000-farmer harvest calendar · accelerated campaign timeline ·
+          HarvestGate · 1,000-farmer harvest calendar · continuous campaign timeline ·
           provider audio starts only after Peep · no system-speech fallback in Peep.
         </span>
       </footer>

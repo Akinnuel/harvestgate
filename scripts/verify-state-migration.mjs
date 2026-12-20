@@ -159,6 +159,45 @@ try {
   assert.equal(migrated.calls.length, 3, 'invalid call rows are dropped');
   assert.deepEqual(migrated.processedCallIds, ['CALL-OLD-1'], 'only string call ids survive');
 
+  // Continuous fields are defensively defaulted for old states.
+  assert.equal(migrated.weekStartedAt, 123_456_789, 'old state derives weekStartedAt from savedAt');
+  assert.deepEqual(migrated.backgroundCalls, [], 'old state gets empty background calls');
+  assert.deepEqual(migrated.backgroundRecords, [], 'old state gets empty background records');
+  assert.deepEqual(migrated.backgroundExceptions, [], 'old state gets empty background exceptions');
+  assert.equal(migrated.backgroundSimTime, 0, 'old state gets zero background clock');
+  assert.equal(migrated.backgroundPrepared, false, 'old state is not background-prepared');
+  assert.deepEqual(migrated.history, [], 'old state gets empty history');
+
+  // Background fields survive normalization and invalid history rows are dropped.
+  const backgroundCall = { ...oldCampaignCall, id: 'W2-CALL-001' };
+  const backgroundState = storage.normalizeState({
+    ...oldState,
+    version: 4,
+    farmers: data.farmers,
+    weekStartedAt: 1_700_000_000_000,
+    backgroundCalls: [backgroundCall],
+    backgroundRecords: [{ id: 'SR-W2-SEED-001', farmerId: 'F-0001', tonnes: 2.5, status: 'confirmed' }],
+    backgroundExceptions: [{ id: 'EX-W2-1', type: 'conflict', farmerId: 'F-0001', status: 'pending', tonnesAtStake: 2 }],
+    backgroundSimTime: 321.5,
+    backgroundPrepared: true,
+    history: [
+      { weekOffset: 0, weekStartedAt: 1_600_000_000_000, weekEndedAt: 1_700_000_000_000, needTonnes: 28, committedTonnes: 27.68, securedTonnes: 27.68, coverage: 0.9886, verdict: 'Supply secured', recordCount: 24, callCount: 19, exceptionCount: 8 },
+      null,
+      'bad-history',
+    ],
+  });
+  assert.ok(backgroundState, 'background state normalizes');
+  assert.equal(backgroundState.weekStartedAt, 1_700_000_000_000);
+  assert.equal(backgroundState.backgroundCalls.length, 1, 'background calls survive');
+  assert.equal(backgroundState.backgroundCalls[0].id, 'W2-CALL-001');
+  assert.equal(backgroundState.backgroundRecords.length, 1, 'background records survive');
+  assert.equal(backgroundState.backgroundExceptions.length, 1, 'background exceptions survive');
+  assert.equal(backgroundState.backgroundSimTime, 321.5, 'background clock survives');
+  assert.equal(backgroundState.backgroundPrepared, true, 'background prepared flag survives');
+  assert.equal(backgroundState.history.length, 1, 'invalid history rows are dropped');
+  assert.equal(backgroundState.history[0].securedTonnes, 27.68, 'history secured tonnes survive');
+  assert.equal(backgroundState.history[0].verdict, 'Supply secured', 'history verdict survives');
+
   const [farmerOne, farmerTwo, farmerLegacyId] = migrated.farmers;
   assert.equal(farmerOne.id, 'F-0001');
   assert.equal(farmerOne.name, seedOne.name, 'missing name merges from seed by id');
@@ -385,6 +424,7 @@ try {
   console.log(`- Version bump: 2 → ${migrated.version}; legacy need 800 → ${migrated.settings.plantNeedTonnesPerWeek}`);
   console.log(`- Repaired verdict committed: ${repairedVerdict.committedTonnes}t / ${repairedVerdict.needTonnes}t`);
   console.log('- rollHarvestDate(unknown) returns safe current date');
+  console.log(`- Continuous defaults: weekStartedAt=${migrated.weekStartedAt}, background prepared=${migrated.backgroundPrepared}, history=${migrated.history.length}`);
   console.log('PASS');
 } finally {
   rmSync(outDir, { recursive: true, force: true });

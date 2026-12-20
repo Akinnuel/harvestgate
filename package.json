@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "verify:verdict": "node scripts/verify-verdict.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
-    "verify:state": "node scripts/verify-state-migration.mjs"
+    "verify:state": "node scripts/verify-state-migration.mjs",
+    "verify:continuous": "node scripts/verify-continuous.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",

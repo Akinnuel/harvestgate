@@ -13,6 +13,7 @@ import type {
   ExceptionTask,
   Language,
   OrchestratedCall,
+  PersistedState,
   PlantSettings,
   RecordStatus,
   SheetFarmer,
@@ -22,6 +23,7 @@ import type {
   SundayException,
   SupplyRecord,
   Truckload,
+  WeekHistoryEntry,
 } from './types';
 
 export const DEFAULT_SETTINGS: PlantSettings = {
@@ -35,7 +37,11 @@ export const DEFAULT_SETTINGS: PlantSettings = {
 };
 
 export const CAMPAIGN_WEEK = { startDay: 1, endDay: 7 };
-export const SUNDAY_ACCELERATION = 12;
+export const SUNDAY_ACCELERATION = 5;
+export const BACKGROUND_ACCELERATION = 1;
+export const BACKGROUND_CALL_SPACING_SECONDS = 6 * 60 * 60;
+export const WEEK_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
+export const FRESH_START_FRACTION = 0.45;
 export const AUTO_START_COVERAGE_THRESHOLD = 0.85;
 export const SATIABLE_COVERAGE_THRESHOLD = 0.95;
 export const BACKUP_HARVEST_WINDOW_START_DAY = 8;
@@ -426,6 +432,7 @@ interface BuildCallOptions {
   purpose: OrchestratedCall['purpose'];
   minStartAtSim?: number;
   pullForwardDay?: number;
+  idPrefix?: string;
 }
 
 export interface OrchestrateCallsOptions {
@@ -434,6 +441,12 @@ export interface OrchestrateCallsOptions {
   purpose?: OrchestratedCall['purpose'];
   minStartAtSim?: number;
   pullForwardDay?: number;
+  idPrefix?: string;
+}
+
+export interface PlanCampaignOptions {
+  startIndex?: number;
+  idPrefix?: string;
 }
 
 export interface PlannedCampaign {
@@ -488,7 +501,7 @@ function buildCall(
   const gateHours = Math.max(1, settings.gateEndHour - settings.gateStartHour);
   const gateSlotHour = settings.gateStartHour + (index % Math.min(gateHours, 8));
   const stages = stageDefs(startedAtSim, durationSim);
-  const callId = `CALL-${String(index + 1).padStart(3, '0')}`;
+  const callId = `${options.idPrefix ?? 'CALL-'}${String(index + 1).padStart(3, '0')}`;
   const baskets = extractionTonnes ? Math.round((extractionTonnes * 1000) / farmer.basketKg) : null;
   const isGapFill = options.purpose === 'gap fill';
   const pullForwardDay = options.pullForwardDay ?? CAMPAIGN_WEEK.endDay;
@@ -576,6 +589,7 @@ export function orchestrateCalls(
     purpose: options?.purpose ?? 'due this week',
     minStartAtSim: options?.minStartAtSim,
     pullForwardDay: options?.pullForwardDay,
+    idPrefix: options?.idPrefix,
   });
 }
 
@@ -594,16 +608,17 @@ export function planCampaign(
   sourceFarmers: SheetFarmer[],
   sourceRecords: SupplyRecord[],
   settings: PlantSettings,
+  options?: PlanCampaignOptions,
 ): PlannedCampaign {
   const primaryQueue = dueThisWeek(sourceFarmers).filter((farmer) => {
     const existing = sourceRecords.find((record) => record.farmerId === farmer.id);
     return !existing || !['confirmed', 'partial'].includes(existing.status);
   });
   const state: CallPlanState = {
-    nextIndex: 0,
+    nextIndex: options?.startIndex ?? 0,
     laneEnds: Array.from({ length: AGENT_LANES }, () => 0),
   };
-  const primary = orchestrateBatch(primaryQueue, settings, state, { purpose: 'due this week' });
+  const primary = orchestrateBatch(primaryQueue, settings, state, { purpose: 'due this week', idPrefix: options?.idPrefix });
   const calls = [...primary.calls];
   const exceptions = [...primary.exceptions];
   const backupCalls: OrchestratedCall[] = [];
@@ -632,6 +647,7 @@ export function planCampaign(
         purpose: 'gap fill',
         minStartAtSim: backupWaveStart,
         pullForwardDay: CAMPAIGN_WEEK.endDay,
+        idPrefix: options?.idPrefix,
       });
       calls.push(call);
       backupCalls.push(call);
@@ -722,13 +738,319 @@ export function rotateFarmersToNextWeek(source: SheetFarmer[]): SheetFarmer[] {
   }));
 }
 
-export function initialSundayRecords(source: SheetFarmer[] = farmers): SupplyRecord[] {
+export function campaignEndSim(calls: OrchestratedCall[]): number {
+  if (!Array.isArray(calls) || calls.length === 0) return 0;
+  const ends = calls.map((call) => {
+    const recordedAtSim = call?.outcome?.recordedAtSim;
+    return typeof recordedAtSim === 'number' && Number.isFinite(recordedAtSim) ? recordedAtSim : 0;
+  });
+  return Math.max(...ends) + 2;
+}
+
+export function seedExceptions(
+  records: SupplyRecord[],
+  sourceFarmers: SheetFarmer[] = farmers,
+): SundayException[] {
+  if (!Array.isArray(records)) return [];
+  return records
+    .filter((record) => record.status === 'conflict')
+    .map((record) => {
+      const farmer = sourceFarmers.find((item) => item.id === record.farmerId);
+      const expected = farmer?.expectedYieldTonnes ?? record.tonnes / 0.85;
+      return {
+        id: `EX-SEED-${record.id}`,
+        type: 'conflict',
+        farmerId: record.farmerId,
+        farmerName: record.farmerName,
+        district: record.district,
+        clusterName: record.clusterName,
+        issue: `Conflicting quantity: sheet expected ${expected.toFixed(2)}t versus call read-back ${record.tonnes.toFixed(2)}t`,
+        detail: 'Row excluded from confirmed supply until a human decides.',
+        tonnesAtStake: record.tonnes,
+        recommendation: 'Approve the conservative read-back or dismiss until reweighed.',
+        status: 'pending',
+        harvestDay: record.harvestDay,
+      };
+    });
+}
+
+function processCallOutcomes(
+  calls: OrchestratedCall[],
+  farmerList: SheetFarmer[],
+  records: SupplyRecord[],
+  exceptions: SundayException[],
+  upToSim: number,
+  processed: Set<string>,
+  createdAtBase: number,
+): { records: SupplyRecord[]; exceptions: SundayException[] } {
+  let nextRecords = records;
+  let nextExceptions = exceptions;
+  const farmersById = new Map(farmerList.map((farmer) => [farmer.id, farmer]));
+  for (const call of calls) {
+    if (!call || processed.has(call.id)) continue;
+    const recordedAtSim = Number.isFinite(call.outcome?.recordedAtSim) ? call.outcome.recordedAtSim : 0;
+    if (recordedAtSim > upToSim) continue;
+    const farmer = farmersById.get(call.farmerId);
+    if (!farmer) continue;
+    processed.add(call.id);
+    const record = callOutcomeRecord(call, farmer, createdAtBase + Math.round(recordedAtSim * 1000));
+    nextRecords = [record, ...nextRecords.filter((item) => item.farmerId !== record.farmerId)];
+    if (call.exception) {
+      nextExceptions = [call.exception, ...nextExceptions.filter((item) => item.id !== call.exception!.id)];
+    }
+  }
+  return { records: nextRecords, exceptions: nextExceptions };
+}
+
+function cloneFarmers(source: SheetFarmer[]): SheetFarmer[] {
+  return source.map((farmer) => ({ ...farmer, harvestWindow: { ...farmer.harvestWindow } }));
+}
+
+export function createFreshState(
+  now: number = Date.now(),
+  sourceFarmers: SheetFarmer[] = farmers,
+  settings: PlantSettings = DEFAULT_SETTINGS,
+): PersistedState {
+  const freshFarmers = cloneFarmers(sourceFarmers);
+  const seedRecords = initialSundayRecords(freshFarmers);
+  const planned = planCampaign(freshFarmers, seedRecords, settings);
+  const campaignEnd = campaignEndSim(planned.calls);
+  const targetSim = Math.max(0, Math.min(campaignEnd, Math.round(campaignEnd * FRESH_START_FRACTION)));
+  const processed = new Set<string>();
+  const applied = processCallOutcomes(
+    planned.calls,
+    freshFarmers,
+    seedRecords,
+    seedExceptions(seedRecords, freshFarmers),
+    targetSim,
+    processed,
+    now,
+  );
+  return {
+    version: 4,
+    settings,
+    farmers: freshFarmers,
+    records: applied.records,
+    rewards: [],
+    exceptions: applied.exceptions,
+    calls: planned.calls,
+    simTime: targetSim,
+    processedCallIds: Array.from(processed),
+    running: targetSim < campaignEnd,
+    paused: false,
+    savedAt: now,
+    campaignWeekOffset: 0,
+    weekStartedAt: now,
+    backgroundCalls: [],
+    backgroundRecords: [],
+    backgroundExceptions: [],
+    backgroundSimTime: 0,
+    backgroundPrepared: false,
+    history: [],
+  };
+}
+
+export function prepareBackground(state: PersistedState): PersistedState {
+  if (state.backgroundPrepared) return state;
+  const nextOffset = (state.campaignWeekOffset ?? 0) + 1;
+  const nextWeekLabel = nextOffset + 1;
+  const nextFarmers = rotateFarmersToNextWeek(state.farmers);
+  const nextSeedRecords = initialSundayRecords(nextFarmers, { idPrefix: `SR-W${nextWeekLabel}-SEED-` });
+  const planned = planCampaign(nextFarmers, nextSeedRecords, state.settings, {
+    idPrefix: `W${nextWeekLabel}-CALL-`,
+  });
+  // Rolling queue: stagger next-week calls across days at 1x real time so agents
+  // keep working through the week instead of finishing in minutes then idling.
+  const laneSequence = new Map<number, number>();
+  const backgroundCalls = planned.calls.map((call) => {
+    const sequence = laneSequence.get(call.lane) ?? 0;
+    laneSequence.set(call.lane, sequence + 1);
+    const targetStart = call.lane * (BACKGROUND_CALL_SPACING_SECONDS / AGENT_LANES) + sequence * BACKGROUND_CALL_SPACING_SECONDS;
+    const shift = targetStart - call.startedAtSim;
+    if (shift === 0) return call;
+    return {
+      ...call,
+      startedAtSim: call.startedAtSim + shift,
+      stages: call.stages.map((stage) => ({ ...stage, atSim: stage.atSim + shift })),
+      transcript: call.transcript.map((line) => ({ ...line, atSim: line.atSim + shift })),
+      outcome: { ...call.outcome, recordedAtSim: call.outcome.recordedAtSim + shift },
+    };
+  });
+  return {
+    ...state,
+    backgroundPrepared: true,
+    backgroundCalls,
+    backgroundRecords: nextSeedRecords,
+    backgroundExceptions: seedExceptions(nextSeedRecords, nextFarmers),
+    backgroundSimTime: 0,
+  };
+}
+
+function transitionWeek(state: PersistedState, weekEnd: number): PersistedState {
+  const weekStart = state.weekStartedAt ?? state.savedAt;
+  const verdict = settingsVerdict(state.records, state.settings);
+  const entry: WeekHistoryEntry = {
+    weekOffset: state.campaignWeekOffset ?? 0,
+    weekStartedAt: weekStart,
+    weekEndedAt: weekEnd,
+    needTonnes: verdict.needTonnes,
+    committedTonnes: verdict.committedTonnes,
+    securedTonnes: verdict.committedTonnes,
+    coverage: verdict.coverage,
+    verdict: verdict.verdict,
+    recordCount: state.records.length,
+    callCount: state.calls.length,
+    exceptionCount: state.exceptions.length,
+  };
+  const nextCalls = state.backgroundCalls ?? [];
+  const nextRecords = state.backgroundRecords ?? [];
+  const nextExceptions = state.backgroundExceptions ?? [];
+  const nextSimTime = state.backgroundSimTime ?? 0;
+  return {
+    ...state,
+    farmers: rotateFarmersToNextWeek(state.farmers),
+    records: nextRecords,
+    calls: nextCalls,
+    exceptions: nextExceptions,
+    simTime: nextSimTime,
+    running: nextSimTime < campaignEndSim(nextCalls),
+    campaignWeekOffset: (state.campaignWeekOffset ?? 0) + 1,
+    weekStartedAt: weekStart + WEEK_DURATION_MS,
+    history: [...(state.history ?? []), entry],
+    backgroundCalls: [],
+    backgroundRecords: [],
+    backgroundExceptions: [],
+    backgroundSimTime: 0,
+    backgroundPrepared: false,
+  };
+}
+
+/**
+ * Advance the continuous workspace from its saved timestamp to `now`.
+ * Current week calls run at SUNDAY_ACCELERATION; once current completes, its
+ * records and verdict are frozen and the next-week background queue runs at
+ * BACKGROUND_ACCELERATION (1x real time). Week verdicts only transition at the
+ * 7-day boundary, with the previous secured tonnes retained in history.
+ */
+export function advanceContinuousState(state: PersistedState, now: number): PersistedState {
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const savedAt = Number.isFinite(state.savedAt) ? state.savedAt : safeNow;
+  let next: PersistedState = {
+    ...state,
+    campaignWeekOffset: state.campaignWeekOffset ?? 0,
+    weekStartedAt: Number.isFinite(state.weekStartedAt) ? state.weekStartedAt! : savedAt,
+    backgroundCalls: state.backgroundCalls ?? [],
+    backgroundRecords: state.backgroundRecords ?? [],
+    backgroundExceptions: state.backgroundExceptions ?? [],
+    backgroundSimTime: state.backgroundSimTime ?? 0,
+    backgroundPrepared: state.backgroundPrepared ?? false,
+    history: state.history ?? [],
+    processedCallIds: state.processedCallIds ?? [],
+  };
+  const processed = new Set(next.processedCallIds);
+
+  if (next.paused) {
+    return { ...next, savedAt: safeNow, processedCallIds: Array.from(processed) };
+  }
+
+  let cursor = Math.min(savedAt, safeNow);
+  let guard = 0;
+  while (cursor < safeNow && guard < 400) {
+    guard += 1;
+    const currentEnd = campaignEndSim(next.calls);
+    if (next.simTime < currentEnd) {
+      const remainingSim = currentEnd - next.simTime;
+      const realMsToFinish = (remainingSim / SUNDAY_ACCELERATION) * 1000;
+      const usedMs = Math.min(safeNow - cursor, realMsToFinish);
+      const newSim = Math.min(currentEnd, next.simTime + (usedMs / 1000) * SUNDAY_ACCELERATION);
+      const applied = processCallOutcomes(
+        next.calls,
+        next.farmers,
+        next.records,
+        next.exceptions,
+        newSim,
+        processed,
+        next.weekStartedAt ?? savedAt,
+      );
+      next = {
+        ...next,
+        records: applied.records,
+        exceptions: applied.exceptions,
+        simTime: newSim,
+        running: newSim < currentEnd,
+      };
+      cursor += usedMs;
+      if (next.simTime < currentEnd) break;
+      continue;
+    }
+
+    next = { ...next, running: false };
+    if (!next.backgroundPrepared) next = prepareBackground(next);
+
+    const weekStart = next.weekStartedAt ?? savedAt;
+    const weekEnd = weekStart + WEEK_DURATION_MS;
+    if (cursor >= weekEnd) {
+      next = transitionWeek(next, weekEnd);
+      continue;
+    }
+
+    const segmentEnd = Math.min(safeNow, weekEnd);
+    if (segmentEnd <= cursor) break;
+
+    const bgCalls = next.backgroundCalls ?? [];
+    const bgEnd = campaignEndSim(bgCalls);
+    const bgSim = next.backgroundSimTime ?? 0;
+    if (bgSim >= bgEnd) {
+      cursor = segmentEnd;
+      continue;
+    }
+
+    const remainingBgSim = bgEnd - bgSim;
+    const realMsToFinishBg = (remainingBgSim / BACKGROUND_ACCELERATION) * 1000;
+    const usedMs = Math.min(segmentEnd - cursor, realMsToFinishBg);
+    const newBgSim = Math.min(bgEnd, bgSim + (usedMs / 1000) * BACKGROUND_ACCELERATION);
+    const bgFarmers = rotateFarmersToNextWeek(next.farmers);
+    const applied = processCallOutcomes(
+      bgCalls,
+      bgFarmers,
+      next.backgroundRecords ?? [],
+      next.backgroundExceptions ?? [],
+      newBgSim,
+      processed,
+      weekStart + WEEK_DURATION_MS,
+    );
+    next = {
+      ...next,
+      backgroundRecords: applied.records,
+      backgroundExceptions: applied.exceptions,
+      backgroundSimTime: newBgSim,
+    };
+    cursor += usedMs;
+    if (usedMs <= 0) {
+      if (cursor >= weekEnd) continue;
+      break;
+    }
+  }
+
+  // A completed current campaign always has a next-week background queue ready.
+  if (!next.paused && next.simTime >= campaignEndSim(next.calls) && !next.backgroundPrepared) {
+    next = prepareBackground(next);
+  }
+
+  return { ...next, savedAt: safeNow, processedCallIds: Array.from(processed) };
+}
+
+export function initialSundayRecords(
+  source: SheetFarmer[] = farmers,
+  options?: { idPrefix?: string },
+): SupplyRecord[] {
+  const idPrefix = options?.idPrefix ?? 'SR-SEED-';
   return dueThisWeek(source).slice(0, 8).map((farmer, index) => {
     const status: RecordStatus =
       index < 4 ? 'confirmed' : index === 4 ? 'conflict' : index === 5 ? 'needs_review' : index === 6 ? 'confirmed' : 'rejected';
     const tonnes = status === 'confirmed' ? farmer.expectedYieldTonnes : status === 'conflict' ? Number((farmer.expectedYieldTonnes * 0.85).toFixed(2)) : 0;
     return {
-      id: `SR-SEED-${String(index + 1).padStart(3, '0')}`,
+      id: `${idPrefix}${String(index + 1).padStart(3, '0')}`,
       farmerId: farmer.id,
       farmerName: farmer.name,
       clusterId: farmer.clusterId,

@@ -17,6 +17,7 @@ import type {
   SundayException,
   SundayExtraction,
   SupplyRecord,
+  WeekHistoryEntry,
 } from './types';
 
 export type StorageMode = 'supabase' | 'localStorage';
@@ -690,17 +691,47 @@ function sanitizeCall(raw: unknown, index: number, farmersById: Map<string, Shee
   };
 }
 
-function sanitizeCalls(candidate: UnknownRecord, farmersById: Map<string, SheetFarmer>): OrchestratedCall[] {
-  let rawCalls: unknown = candidate.calls;
-  if ((!Array.isArray(rawCalls) || rawCalls.length === 0) && isRecord(candidate.plan) && Array.isArray(candidate.plan.calls)) {
-    rawCalls = candidate.plan.calls;
-  }
+function sanitizeCallList(rawCalls: unknown, farmersById: Map<string, SheetFarmer>): OrchestratedCall[] {
   if (!Array.isArray(rawCalls)) return [];
   return dedupeById(
     rawCalls
       .map((row, index) => sanitizeCall(row, index, farmersById))
       .filter((call): call is OrchestratedCall => call !== null),
   );
+}
+
+function sanitizeCalls(candidate: UnknownRecord, farmersById: Map<string, SheetFarmer>): OrchestratedCall[] {
+  let rawCalls: unknown = candidate.calls;
+  if ((!Array.isArray(rawCalls) || rawCalls.length === 0) && isRecord(candidate.plan) && Array.isArray(candidate.plan.calls)) {
+    rawCalls = candidate.plan.calls;
+  }
+  return sanitizeCallList(rawCalls, farmersById);
+}
+
+function sanitizeHistory(value: unknown): WeekHistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((raw, index): WeekHistoryEntry | null => {
+      if (!isRecord(raw)) return null;
+      const securedTonnes = nonNegativeNumber(raw.securedTonnes, nonNegativeNumber(raw.committedTonnes, 0));
+      const committedTonnes = nonNegativeNumber(raw.committedTonnes, securedTonnes);
+      const needTonnes = positiveNumber(raw.needTonnes, DEFAULT_SETTINGS.plantNeedTonnesPerWeek);
+      const coverage = finiteNumber(raw.coverage, needTonnes > 0 ? committedTonnes / needTonnes : 0);
+      return {
+        weekOffset: Math.max(0, Math.round(finiteNumber(raw.weekOffset, index))),
+        weekStartedAt: nonNegativeNumber(raw.weekStartedAt, 0),
+        weekEndedAt: nonNegativeNumber(raw.weekEndedAt, 0),
+        needTonnes,
+        committedTonnes,
+        securedTonnes,
+        coverage: Math.max(0, coverage),
+        verdict: cleanLegacyText(text(raw.verdict, 'Recorded week')),
+        recordCount: Math.max(0, Math.round(finiteNumber(raw.recordCount, 0))),
+        callCount: Math.max(0, Math.round(finiteNumber(raw.callCount, 0))),
+        exceptionCount: Math.max(0, Math.round(finiteNumber(raw.exceptionCount, 0))),
+      };
+    })
+    .filter((entry): entry is WeekHistoryEntry => entry !== null);
 }
 
 function repairRestoredPricing(
@@ -827,10 +858,20 @@ export function normalizeState(raw: unknown): PersistedState | null {
     farmersById,
     settingsEarly,
   );
+  const repairedBackground = repairRestoredPricing(
+    sanitizeCallList(candidate.backgroundCalls, farmersById),
+    sanitizeExceptions(candidate.backgroundExceptions, farmersById),
+    sanitizeRecords(candidate.backgroundRecords, farmersById),
+    farmersById,
+    settingsEarly,
+  );
   const records = repaired.records;
   const rewards = sanitizeRewards(candidate.rewards);
   const exceptions = repaired.exceptions;
   const calls = repaired.calls;
+  const backgroundRecords = repairedBackground.records;
+  const backgroundExceptions = repairedBackground.exceptions;
+  const backgroundCalls = repairedBackground.calls;
   const processedSource = Array.isArray(candidate.processedCallIds)
     ? candidate.processedCallIds
     : Array.isArray(candidate.processedEventIds)
@@ -844,6 +885,12 @@ export function normalizeState(raw: unknown): PersistedState | null {
   const paused = candidate.paused === true;
   const settingsInput = isRecord(candidate.settings) ? (candidate.settings as Partial<PlantSettings>) : undefined;
   const settings = migratePersistedSettings(normalizeSettings(settingsInput), fromVersion);
+  const savedAt = finiteNumber(candidate.savedAt, Date.now());
+  const rawWeekStartedAt = optionalNumber(candidate.weekStartedAt);
+  const weekStartedAt = rawWeekStartedAt != null && rawWeekStartedAt > 0 ? rawWeekStartedAt : savedAt;
+  const backgroundPrepared = typeof candidate.backgroundPrepared === 'boolean'
+    ? candidate.backgroundPrepared
+    : backgroundCalls.length > 0 || backgroundRecords.length > 0;
 
   return {
     version: CURRENT_STATE_VERSION,
@@ -857,9 +904,16 @@ export function normalizeState(raw: unknown): PersistedState | null {
     processedCallIds,
     running,
     paused,
-    savedAt: finiteNumber(candidate.savedAt, Date.now()),
+    savedAt,
     visitorId: optionalText(candidate.visitorId),
     campaignWeekOffset: Math.max(0, Math.round(finiteNumber(candidate.campaignWeekOffset, 0))),
+    weekStartedAt,
+    backgroundCalls,
+    backgroundRecords,
+    backgroundExceptions,
+    backgroundSimTime: nonNegativeNumber(candidate.backgroundSimTime, 0),
+    backgroundPrepared,
+    history: sanitizeHistory(candidate.history),
   };
 }
 

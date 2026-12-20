@@ -244,6 +244,20 @@ export interface VoiceProviderStatus {
   detail: string;
 }
 
+export interface WeekHistoryEntry {
+  weekOffset: number;
+  weekStartedAt: number;
+  weekEndedAt: number;
+  needTonnes: number;
+  committedTonnes: number;
+  securedTonnes: number;
+  coverage: number;
+  verdict: string;
+  recordCount: number;
+  callCount: number;
+  exceptionCount: number;
+}
+
 export interface PersistedState {
   version: 4;
   settings: PlantSettings;
@@ -259,6 +273,13 @@ export interface PersistedState {
   savedAt: number;
   visitorId?: string;
   campaignWeekOffset?: number;
+  weekStartedAt?: number;
+  backgroundCalls?: OrchestratedCall[];
+  backgroundRecords?: SupplyRecord[];
+  backgroundExceptions?: SundayException[];
+  backgroundSimTime?: number;
+  backgroundPrepared?: boolean;
+  history?: WeekHistoryEntry[];
 }
 
 export interface PlantSettings {
