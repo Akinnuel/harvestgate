@@ -4,9 +4,9 @@ import Image from 'next/image';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CallCenterView from '@/components/CallCenterView';
 import DashboardView from '@/components/DashboardView';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import ExceptionsView from '@/components/ExceptionsView';
 import FarmerSheetView from '@/components/FarmerSheetView';
-import LiveCallView from '@/components/LiveCallView';
 import OperationsSundayView from '@/components/OperationsSundayView';
 import SettingsView from '@/components/SettingsView';
 import { farmers as seedFarmers } from '@/lib/data';
@@ -18,11 +18,13 @@ import {
   initialSundayRecords,
   normalizeSettings,
   planCampaign,
+  rotateFarmersToNextWeek,
   settingsDistrictRows,
   settingsVerdict,
 } from '@/lib/sunday';
 import {
   clearPersistedState,
+  getVisitorId,
   configuredStorageStatus,
   loadPersistedState,
   savePersistedState,
@@ -38,16 +40,15 @@ import type {
   SupplyRecord,
 } from '@/lib/types';
 
-type View = 'home' | 'calls' | 'farmers' | 'exceptions' | 'operations' | 'settings' | 'call';
+type View = 'home' | 'calls' | 'farmers' | 'exceptions' | 'operations' | 'settings';
 
 const navigation: Array<{ id: View; label: string; short: string }> = [
   { id: 'home', label: 'Supply verdict', short: 'Home' },
   { id: 'calls', label: 'Call center', short: 'Calls' },
   { id: 'farmers', label: 'Farmer sheet', short: 'Farmers' },
-  { id: 'exceptions', label: 'Exceptions', short: 'Exceptions' },
+  { id: 'exceptions', label: 'Exceptions', short: 'Except' },
   { id: 'operations', label: 'Operations', short: 'Ops' },
   { id: 'settings', label: 'Settings', short: 'Settings' },
-  { id: 'call', label: 'Mic call (secondary)', short: 'Mic' },
 ];
 
 function seedExceptions(records: SupplyRecord[]): SundayException[] {
@@ -60,8 +61,8 @@ function seedExceptions(records: SupplyRecord[]): SundayException[] {
       farmerName: record.farmerName,
       district: record.district,
       clusterName: record.clusterName,
-      issue: `Seed conflict: ${record.tonnes.toFixed(2)}t read-back needs clarification`,
-      detail: 'Dummy seed row excluded from counted supply until a human decides.',
+      issue: `Conflicting quantity: sheet expected ${(seedFarmers.find((farmer) => farmer.id === record.farmerId)?.expectedYieldTonnes ?? record.tonnes / 0.85).toFixed(2)}t versus call read-back ${record.tonnes.toFixed(2)}t`,
+      detail: 'Row excluded from confirmed supply until a human decides.',
       tonnesAtStake: record.tonnes,
       recommendation: 'Approve the conservative read-back or dismiss until reweighed.',
       status: 'pending',
@@ -86,6 +87,8 @@ export default function Page() {
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [campaignWeekOffset, setCampaignWeekOffset] = useState(0);
+  const [visitorId, setVisitorId] = useState('');
 
   const simTimeRef = useRef(0);
   const processedCallIdsRef = useRef<Set<string>>(new Set());
@@ -99,23 +102,33 @@ export default function Page() {
     void loadPersistedState().then(({ state, status }) => {
       if (cancelled) return;
       setStorageStatus(status);
+      setVisitorId(getVisitorId());
       if (state) {
+        const campaignEnd = state.calls.length
+          ? Math.max(...state.calls.map((call) => call.outcome.recordedAtSim)) + 2
+          : 0;
+        const elapsedSim = state.running && !state.paused
+          ? Math.max(0, (Date.now() - state.savedAt) / 1000) * SUNDAY_ACCELERATION
+          : 0;
+        const resumedSim = Math.min(campaignEnd || state.simTime, state.simTime + elapsedSim);
         setSettings(normalizeSettings(state.settings));
         setFarmers(state.farmers);
         setRecords(state.records);
         setRewards(state.rewards);
         setExceptions(state.exceptions);
         setCalls(state.calls);
-        setSimTime(state.simTime);
-        simTimeRef.current = state.simTime;
+        setSimTime(resumedSim);
+        simTimeRef.current = resumedSim;
         processedCallIdsRef.current = new Set(state.processedCallIds);
-        setRunning(state.running);
+        // Agents keep working: resume a live campaign, or loop a completed one to next due week.
+        setRunning(state.calls.length > 0 && resumedSim < campaignEnd);
         setPaused(state.paused);
-        startedOnceRef.current = state.calls.length > 0;
+        setCampaignWeekOffset(state.campaignWeekOffset ?? 0);
+        startedOnceRef.current = state.calls.length > 0 && resumedSim < campaignEnd;
         setLastSavedAt(state.savedAt);
-        setStorageMessage('Restored saved sheet, settings, calls, and outcomes.');
+        setStorageMessage('Your workspace restored; agents kept working while you were away.');
       } else {
-        setStorageMessage('No saved state yet; showing the deterministic dummy seed.');
+        setStorageMessage('Welcome. Your seeded plant workspace is ready and agents are starting.');
       }
       setHydrated(true);
     });
@@ -162,6 +175,23 @@ export default function Page() {
     if (!verdict.autoTrigger) return;
     startCampaign(farmers, records, settings);
   }, [hydrated, running, verdict.autoTrigger, farmers, records, settings, startCampaign]);
+
+  // LOOP: completed campaign rolls to next due week so agents are always working.
+  useEffect(() => {
+    if (!hydrated || running || paused || calls.length === 0) return;
+    const campaignEnd = Math.max(...calls.map((call) => call.outcome.recordedAtSim)) + 2;
+    if (simTime < campaignEnd) return;
+    const timer = window.setTimeout(() => {
+      const nextFarmers = rotateFarmersToNextWeek(farmers);
+      const nextRecords = initialSundayRecords(nextFarmers);
+      setFarmers(nextFarmers);
+      setCampaignWeekOffset((current) => current + 1);
+      startedOnceRef.current = false;
+      startCampaign(nextFarmers, nextRecords, settings);
+      setStorageMessage('Next due week: agents rolled forward and are calling again.');
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, running, paused, calls, simTime, farmers, settings, startCampaign]);
 
   const processCallsUpTo = useCallback((nextSim: number) => {
     calls.forEach((call) => {
@@ -212,7 +242,7 @@ export default function Page() {
   }, [running, paused, calls, processCallsUpTo]);
 
   const snapshot = useMemo<PersistedState>(() => ({
-    version: 3,
+    version: 4,
     settings,
     farmers,
     records,
@@ -224,7 +254,9 @@ export default function Page() {
     running,
     paused,
     savedAt: Date.now(),
-  }), [settings, farmers, records, rewards, exceptions, calls, simTime, running, paused]);
+    visitorId: visitorId || undefined,
+    campaignWeekOffset,
+  }), [settings, farmers, records, rewards, exceptions, calls, simTime, running, paused, visitorId, campaignWeekOffset]);
 
   useEffect(() => {
     latestSnapshotRef.current = snapshot;
@@ -265,17 +297,17 @@ export default function Page() {
 
   const addFarmer = useCallback((next: SheetFarmer) => {
     setFarmers((current) => [next, ...current]);
-    setStorageMessage('Dummy farmer row added.');
+    setStorageMessage('Farmer row added.');
   }, []);
 
   const issueTaskReward = useCallback((task: SundayException, resolvedAt: number) => {
     if (!task.rewardAmount) return;
     const receipt: RewardReceipt = {
-      id: `MOMO-DUMMY-${task.id}`,
+      id: `MOMO-${task.id}`,
       farmerId: task.farmerId,
       farmerName: task.farmerName,
       amountNaira: task.rewardAmount,
-      reason: `${task.type.replace('-', ' ')} approval (dummy)`,
+      reason: `${task.type.replace('-', ' ')} approval`,
       issuedAt: resolvedAt,
       state: 'settled',
     };
@@ -292,7 +324,7 @@ export default function Page() {
     if (decision === 'dismissed') {
       setRecords((current) => current.map((record) =>
         record.farmerId === task.farmerId && !['confirmed', 'partial'].includes(record.status)
-          ? { ...record, countsTowardVerdict: false, notes: [...record.notes, 'Human dismissed the exception; no tonnes counted.'] }
+          ? { ...record, countsTowardVerdict: false, notes: [...record.notes, 'Human dismissed the exception; no tonnes confirmed.'] }
           : record,
       ));
       setExceptions((current) => current.map((item) => item.id === id
@@ -305,7 +337,7 @@ export default function Page() {
       const approved: SupplyRecord = {
         id: `SR-APPROVED-${task.id}`,
         farmerId: farmer.id,
-        farmerName: farmer.dummyName,
+        farmerName: farmer.name,
         clusterId: farmer.clusterId,
         clusterName: farmer.clusterName,
         district: farmer.district,
@@ -318,7 +350,7 @@ export default function Page() {
         status: 'confirmed',
         source: 'escalation',
         extractionMode: 'deterministic',
-        notes: [`Human approved ${task.type.replace('-', ' ')} exception; counted after approval.`],
+        notes: [`Human approved ${task.type.replace('-', ' ')} exception; confirmed after approval.`],
         countsTowardVerdict: true,
         expectedBaskets: farmer.expectedBaskets,
         basketKg: farmer.basketKg,
@@ -331,22 +363,18 @@ export default function Page() {
       if (task.type === 'price-reward' || task.type === 'side-selling') issueTaskReward(task, resolvedAt);
     } else {
       setRecords((current) => current.map((record) => record.farmerId === task.farmerId
-        ? { ...record, status: 'callback', countsTowardVerdict: false, notes: [...record.notes, 'Human approved aggregator follow-up; still not counted.'] }
+        ? { ...record, status: 'callback', countsTowardVerdict: false, notes: [...record.notes, 'Human approved aggregator follow-up; still not confirmed.'] }
         : record));
     }
 
     setExceptions((current) => current.map((item) => item.id === id
-      ? { ...item, status: 'approved', decision: `Human approved; ${task.type === 'unreachable' ? 'aggregator follow-up queued.' : `${task.tonnesAtStake.toFixed(2)}t counted.`}`, resolvedAt }
+      ? { ...item, status: 'approved', decision: `Human approved; ${task.type === 'unreachable' ? 'aggregator follow-up queued.' : `${task.tonnesAtStake.toFixed(2)}t confirmed.`}`, resolvedAt }
       : item));
   }, [exceptions, farmers, issueTaskReward, settings.maxHaggleCeilingPerTonne]);
 
-  function handleRecord(record: SupplyRecord) {
-    setRecords((current) => [record, ...current.filter((item) => item.farmerId !== record.farmerId)]);
-  }
-
-  const resetDemo = useCallback(async () => {
+  const resetWorkspace = useCallback(async () => {
     setResetting(true);
-    setStorageMessage('Resetting and restoring dummy defaults…');
+    setStorageMessage('Resetting workspace…');
     const status = await clearPersistedState();
     setStorageStatus(status);
     const nextSettings = DEFAULT_SETTINGS;
@@ -356,12 +384,26 @@ export default function Page() {
     setFarmers(nextFarmers);
     setRecords(nextRecords);
     setRewards([]);
+    setCampaignWeekOffset(0);
     setExceptions(seedExceptions(nextRecords));
     startedOnceRef.current = false;
     startCampaign(nextFarmers, nextRecords, nextSettings);
     setResetting(false);
-    setStorageMessage('Dummy seed restored; campaign auto-started again.');
+    setStorageMessage('Workspace reset; campaign auto-started again.');
   }, [startCampaign]);
+
+  const recoverWorkspace = useCallback(async () => {
+    try {
+      await clearPersistedState();
+    } catch {
+      // Clearing failures still fall through to a fresh reload.
+    }
+    try {
+      window.location.reload();
+    } catch {
+      // Ignore reload failures outside a browser context.
+    }
+  }, []);
 
   const busy = running;
 
@@ -377,7 +419,7 @@ export default function Page() {
             <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}>{item.label}</button>
           ))}
         </nav>
-        <span className="header-note">dummy data</span>
+        <span className="header-note">harvest workspace</span>
       </header>
 
       <div className="storage-bar" role="status" aria-live="polite">
@@ -387,53 +429,58 @@ export default function Page() {
           {lastSavedAt && <span className="storage-note">last saved {new Date(lastSavedAt).toLocaleTimeString()}</span>}
           {storageMessage && <span className="storage-note">{storageMessage}</span>}
         </div>
-        <button className="reset-button" onClick={() => void resetDemo()} disabled={resetting}>
-          {resetting ? 'Resetting…' : 'Reset dummy demo'}
+        <button className="reset-button" onClick={() => void resetWorkspace()} disabled={resetting}>
+          {resetting ? 'Resetting…' : 'Reset workspace'}
         </button>
       </div>
 
       <main>
-        {view === 'home' && (
-          <DashboardView
-            verdict={verdict}
-            districts={districts}
-            calls={calls}
-            simTime={simTime}
-            running={running}
-            paused={paused}
-            exceptions={exceptions}
-            settings={settings}
-            truckloads={truckloads}
-          />
-        )}
-        {view === 'calls' && (
-          <CallCenterView
-            calls={calls}
-            simTime={simTime}
-            running={running}
-            paused={paused}
-            settings={settings}
-            peepCallId={peepCallId}
-            onTogglePause={() => setPaused((current) => !current)}
-            onPeep={setPeepCallId}
-            onClosePeep={() => setPeepCallId(null)}
-          />
-        )}
-        {view === 'farmers' && (
-          <FarmerSheetView farmers={farmers} records={records} onSaveFarmer={saveFarmer} onAddFarmer={addFarmer} />
-        )}
-        {view === 'exceptions' && (
-          <ExceptionsView
-            exceptions={exceptions}
-            onApprove={(id) => resolveException(id, 'approved')}
-            onDismiss={(id) => resolveException(id, 'dismissed')}
-          />
-        )}
-        {view === 'operations' && (
-          <OperationsSundayView truckloads={truckloads} settings={settings} rewards={rewards} />
-        )}
-        {view === 'settings' && <SettingsView settings={settings} records={records} onChange={saveSettings} />}
-        {view === 'call' && <LiveCallView farmers={farmers} records={records} onRecord={handleRecord} />}
+        <ErrorBoundary
+          resetKey={view}
+          onGoHome={() => setView('home')}
+          onResetWorkspace={recoverWorkspace}
+        >
+          {view === 'home' && (
+            <DashboardView
+              verdict={verdict}
+              districts={districts}
+              calls={calls}
+              simTime={simTime}
+              running={running}
+              paused={paused}
+              exceptions={exceptions}
+              settings={settings}
+              truckloads={truckloads}
+            />
+          )}
+          {view === 'calls' && (
+            <CallCenterView
+              calls={calls}
+              simTime={simTime}
+              running={running}
+              paused={paused}
+              settings={settings}
+              peepCallId={peepCallId}
+              onTogglePause={() => setPaused((current) => !current)}
+              onPeep={setPeepCallId}
+              onClosePeep={() => setPeepCallId(null)}
+            />
+          )}
+          {view === 'farmers' && (
+            <FarmerSheetView farmers={farmers} records={records} onSaveFarmer={saveFarmer} onAddFarmer={addFarmer} />
+          )}
+          {view === 'exceptions' && (
+            <ExceptionsView
+              exceptions={exceptions}
+              onApprove={(id) => resolveException(id, 'approved')}
+              onDismiss={(id) => resolveException(id, 'dismissed')}
+            />
+          )}
+          {view === 'operations' && (
+            <OperationsSundayView truckloads={truckloads} settings={settings} rewards={rewards} />
+          )}
+          {view === 'settings' && <SettingsView settings={settings} records={records} onChange={saveSettings} />}
+        </ErrorBoundary>
       </main>
 
       <nav className="mobile-nav" aria-label="HarvestGate views">
@@ -444,7 +491,7 @@ export default function Page() {
 
       <footer>
         <span>
-          HarvestGate Sunday slice · dummy seed only · deterministic 1,000-farmer calendar · simulated accelerated calls ·
+          HarvestGate · 1,000-farmer harvest calendar · accelerated campaign timeline ·
           provider audio starts only after Peep · no system-speech fallback in Peep.
         </span>
       </footer>

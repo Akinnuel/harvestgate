@@ -14,7 +14,7 @@ export type RecordStatus =
 
 export interface Farmer {
   id: string;
-  dummyName: string;
+  name: string;
   clusterId: string;
   clusterName: string;
   district: string;
@@ -245,7 +245,7 @@ export interface VoiceProviderStatus {
 }
 
 export interface PersistedState {
-  version: 3;
+  version: 4;
   settings: PlantSettings;
   farmers: SheetFarmer[];
   records: SupplyRecord[];
@@ -257,6 +257,8 @@ export interface PersistedState {
   running: boolean;
   paused: boolean;
   savedAt: number;
+  visitorId?: string;
+  campaignWeekOffset?: number;
 }
 
 export interface PlantSettings {

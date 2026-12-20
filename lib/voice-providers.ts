@@ -35,7 +35,7 @@ export function providerStatus(config: {
     },
     {
       id: 'offline',
-      label: 'Offline demo voice',
+      label: 'Offline voice',
       configured: true,
       integrated: true,
       detail: 'Always-available fallback: pre-generated Yoruba WAV, browser speech, and typed farmer replies. No provider is represented as live.',

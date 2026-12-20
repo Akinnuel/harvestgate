@@ -72,7 +72,7 @@ function deterministicExtract(body: ExtractBody, mode: 'fireworks' | 'determinis
   return {
     id: `SR-CALL-${Date.now().toString(36).toUpperCase()}`,
     farmerId: farmer.id,
-    farmerName: farmer.dummyName,
+    farmerName: farmer.name,
     clusterId: farmer.clusterId,
     clusterName: farmer.clusterName,
     district: farmer.district,

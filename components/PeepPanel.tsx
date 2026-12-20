@@ -37,10 +37,18 @@ export default function PeepPanel({
   simTime: number;
   onClose: () => void;
 }) {
-  const visibleLines = useMemo(
-    () => call.transcript.filter((line) => line.atSim <= simTime),
-    [call.transcript, simTime],
+  const transcript = useMemo(
+    () => (Array.isArray(call.transcript) ? call.transcript : []),
+    [call.transcript],
   );
+  const visibleLines = useMemo(
+    () => transcript.filter((line) => Number.isFinite(line?.atSim) && line.atSim <= simTime),
+    [transcript, simTime],
+  );
+  const recordedAtSim = Number.isFinite(call.outcome?.recordedAtSim)
+    ? call.outcome.recordedAtSim
+    : Number.POSITIVE_INFINITY;
+  const isClosed = simTime >= recordedAtSim;
   const [audioState, setAudioState] = useState<AudioState>('off');
   const [audioError, setAudioError] = useState<string | null>(null);
   const [currentLine, setCurrentLine] = useState<SundayDialogueLine | null>(null);
@@ -73,7 +81,7 @@ export default function PeepPanel({
     if (audioState === 'unavailable' || busyRef.current || visibleLines.length === 0) return;
     if (!initializedRef.current) {
       initializedRef.current = true;
-      playedRef.current = Math.max(0, visibleLines.length - 2);
+      playedRef.current = isClosed ? -1 : Math.max(0, visibleLines.length - 2);
     }
     if (playedRef.current >= visibleLines.length - 1) return;
     const line = visibleLines[playedRef.current + 1];
@@ -124,21 +132,30 @@ export default function PeepPanel({
         stopAudio();
       }
     })();
-  }, [audioState, call.language, playToken, visibleLines]);
+  }, [audioState, call.language, isClosed, playToken, visibleLines]);
 
-  const quantityReached = simTime >= call.stages[2].atSim;
-  const haggleReached = simTime >= call.stages[3].atSim;
-  const dayGateReached = simTime >= call.stages[4].atSim;
-  const closed = simTime >= call.outcome.recordedAtSim;
+  const stages = Array.isArray(call.stages) ? call.stages : [];
+  const startedAtSim = Number.isFinite(call.startedAtSim) ? call.startedAtSim : 0;
+  const durationSim = Number.isFinite(call.durationSim) ? call.durationSim : 120;
+  const stageAt = (index: number, fallback: number) => {
+    const atSim = stages[index]?.atSim;
+    return Number.isFinite(atSim) ? atSim : fallback;
+  };
+  const quantityReached = simTime >= stageAt(2, startedAtSim + durationSim * 0.2);
+  const haggleReached = simTime >= stageAt(3, startedAtSim + durationSim * 0.4);
+  const dayGateReached = simTime >= stageAt(4, startedAtSim + durationSim * 0.68);
+  const closed = isClosed;
+  const extraction = call.extraction;
 
   return (
-    <aside className="peep-panel" aria-label="Eavesdrop call panel">
+    <aside className="peep-panel" aria-label="Peep live conversation">
       <div className="card-head">
-        <span>Peep · {call.agentName} → {call.farmerName}</span>
+        <h2>Peep live conversation</h2>
         <button className="ghost" onClick={() => { stopAudio(); onClose(); }}>Stop & close</button>
       </div>
       <div className="peep-status">
-        <span className="pill pill-live">sim {formatSimClock(simTime)}</span>
+        <span className="pill pill-live">{call.agentName} → {call.farmerName}</span>
+        <span className="pill pill-live">Campaign clock {formatSimClock(simTime)}</span>
         <span className={`pill ${audioState === 'playing' ? 'pill-good' : audioState === 'unavailable' ? 'pill-alert' : 'pill-live'}`}>
           {audioState === 'requesting' ? 'provider audio requested' : audioState === 'playing' ? `${providerFor(call.language, currentLine?.speaker ?? 'agent').provider} playing` : audioState === 'unavailable' ? 'provider unavailable' : 'audio armed'}
         </span>
@@ -158,20 +175,24 @@ export default function PeepPanel({
             <span className="translation">{line.english}</span>
           </div>
         ))}
-        {visibleLines.length === 0 && <p className="empty">Ringing… the first line will appear at the greeting stage.</p>}
+        {visibleLines.length === 0 && (
+          <p className="empty">
+            {closed ? 'No transcript was saved for this closed call.' : 'Ringing… the first line will appear at the greeting stage.'}
+          </p>
+        )}
       </div>
       <dl className="extraction">
-        <div><dt>Baskets</dt><dd>{quantityReached ? call.extraction.baskets ?? '—' : 'forming'}</dd></div>
-        <div><dt>Kg / basket</dt><dd>{quantityReached ? call.extraction.basketKg ?? '—' : 'forming'}</dd></div>
-        <div><dt>Tonnes</dt><dd>{quantityReached ? call.extraction.tonnes?.toFixed(2) ?? '—' : 'forming'}</dd></div>
-        <div><dt>Harvest day</dt><dd>{dayGateReached ? call.extraction.harvestDay ? `D+${call.extraction.harvestDay}` : '—' : 'forming'}</dd></div>
-        <div><dt>Gate slot</dt><dd>{dayGateReached ? call.extraction.gateSlotHour ? `${String(call.extraction.gateSlotHour).padStart(2, '0')}:00` : '—' : 'forming'}</dd></div>
-        <div><dt>Price asked</dt><dd>{haggleReached ? formatNaira(call.extraction.priceAskedPerTonne) : 'forming'}</dd></div>
-        <div><dt>Agent counter</dt><dd>{haggleReached ? formatNaira(call.extraction.priceCounterPerTonne) : 'forming'}</dd></div>
-        <div><dt>Price agreed</dt><dd>{haggleReached ? formatNaira(call.extraction.priceAgreedPerTonne) : 'forming'}</dd></div>
-        <div><dt>Haggle rounds</dt><dd>{haggleReached ? call.extraction.haggleRounds : 'forming'}</dd></div>
+        <div><dt>Baskets</dt><dd>{quantityReached ? extraction?.baskets ?? '—' : 'forming'}</dd></div>
+        <div><dt>Kg / basket</dt><dd>{quantityReached ? extraction?.basketKg ?? '—' : 'forming'}</dd></div>
+        <div><dt>Tonnes</dt><dd>{quantityReached ? extraction?.tonnes != null ? extraction.tonnes.toFixed(2) : '—' : 'forming'}</dd></div>
+        <div><dt>Harvest day</dt><dd>{dayGateReached ? extraction?.harvestDay ? `D+${extraction.harvestDay}` : '—' : 'forming'}</dd></div>
+        <div><dt>Gate slot</dt><dd>{dayGateReached ? extraction?.gateSlotHour != null ? `${String(extraction.gateSlotHour).padStart(2, '0')}:00` : '—' : 'forming'}</dd></div>
+        <div><dt>Price asked</dt><dd>{haggleReached ? formatNaira(extraction?.priceAskedPerTonne) : 'forming'}</dd></div>
+        <div><dt>Agent counter</dt><dd>{haggleReached ? formatNaira(extraction?.priceCounterPerTonne) : 'forming'}</dd></div>
+        <div><dt>Price agreed</dt><dd>{haggleReached ? formatNaira(extraction?.priceAgreedPerTonne) : 'forming'}</dd></div>
+        <div><dt>Haggle rounds</dt><dd>{haggleReached ? extraction?.haggleRounds ?? '—' : 'forming'}</dd></div>
       </dl>
-      {closed && <p className="helper">Call closed: {call.outcome.detail} Price agreed: {formatNaira(call.outcome.priceAgreedPerTonne)}.</p>}
+      {closed && <p className="helper">Call closed: {call.outcome?.detail || 'Outcome recorded.'} Price agreed: {formatNaira(call.outcome?.priceAgreedPerTonne)}.</p>}
     </aside>
   );
 }

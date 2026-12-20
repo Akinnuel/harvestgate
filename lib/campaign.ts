@@ -17,7 +17,7 @@ import type {
   SupplyRecord,
 } from './types';
 
-export const DEMO_EPOCH = 1_760_000_000_000;
+export const CAMPAIGN_EPOCH = 1_760_000_000_000;
 
 type VoiceKey = 'greeting' | 'quantity' | 'basket' | 'confirm' | 'window' | 'gate' | 'close';
 
@@ -94,7 +94,7 @@ const OUTCOME_TITLES: Record<CampaignCallOutcome['status'], string> = {
 };
 
 function shortName(farmer: Farmer) {
-  return farmer.dummyName.replace(' (dummy)', '');
+  return farmer.name;
 }
 
 function localVoiceLine(language: Language, key: VoiceKey) {
@@ -117,7 +117,10 @@ function buildDecision(
   const harvestWindow = `D+${farmer.harvestWindow.startDay}–D+${farmer.harvestWindow.endDay}`;
   const gap = summary?.gap ?? 0;
   const coverage = summary?.fill ?? 0;
-  const base = `${farmer.district} is a gap district (${gap.toFixed(1)}t short, ${Math.round(coverage * 100)}% covered); harvest window ${harvestWindow} closes in ${farmer.harvestWindow.endDay} days; ${riskLabel} side-selling risk at ${Math.round(risk * 100)}%; expected ${farmer.expectedYieldTonnes.toFixed(2)}t.`;
+  const shortfall = Math.max(0, gap);
+  const surplus = Math.max(0, -gap);
+  const balance = shortfall > 0 ? `${shortfall.toFixed(1)}t short` : surplus > 0 ? `${surplus.toFixed(1)}t surplus` : 'balanced';
+  const base = `${farmer.district} is ${shortfall > 0 ? 'a gap district' : surplus > 0 ? 'a surplus district' : 'balanced'} (${balance}, ${Math.round(coverage * 100)}% covered); harvest window ${harvestWindow} closes in ${farmer.harvestWindow.endDay} days; ${riskLabel} side-selling risk at ${Math.round(risk * 100)}%; expected ${farmer.expectedYieldTonnes.toFixed(2)}t.`;
   return {
     gapDistrict: farmer.district,
     districtGapTonnes: Number(gap.toFixed(1)),
@@ -145,7 +148,7 @@ function baseStageDetails(farmer: Farmer): Record<CallStageId, StageDetail> {
   const english = (key: VoiceKey) => englishVoiceLine(language, key);
   return {
     ringing: {
-      detail: `Dialling ${farmer.phoneType} in ${farmer.clusterName}. Ringing tone (simulated call audio).`,
+      detail: `Dialling ${farmer.phoneType} in ${farmer.clusterName}. Ringing tone.`,
     },
     greeting: {
       detail: `Agent opens with the respectful ${language} elder-register greeting, asks after the household, then states the tomato-supply purpose.`,
@@ -258,7 +261,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     const call: CampaignCall = {
       id: input.id,
       farmerId: farmer.id,
-      farmerName: farmer.dummyName,
+      farmerName: farmer.name,
       district: farmer.district,
       clusterName: farmer.clusterName,
       language: farmer.language,
@@ -280,7 +283,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       title: `Call decision: ${shortName(farmer)}`,
       detail: `Why this call: ${decision.summary}`,
       farmerId: farmer.id,
-      farmerName: farmer.dummyName,
+      farmerName: farmer.name,
       district: farmer.district,
       clusterName: farmer.clusterName,
       decision,
@@ -292,9 +295,9 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       atSim: input.startedAtSim,
       kind: 'call',
       title: `Calling ${shortName(farmer)} · ${PURPOSE_LABELS[input.purpose]}`,
-      detail: `Ringing now. Simulated call duration ${Math.round(input.durationSim)}s (${formatSimClock(input.durationSim)} simulated); ${farmer.phoneType} · ${farmer.clusterName}. Confirmation is recorded only after the close stage, never at the start.`,
+      detail: `Ringing now. Call duration ${Math.round(input.durationSim)}s (${formatSimClock(input.durationSim)} on the campaign timeline); ${farmer.phoneType} · ${farmer.clusterName}. Confirmation is recorded only after the close stage, never at the start.`,
       farmerId: farmer.id,
-      farmerName: farmer.dummyName,
+      farmerName: farmer.name,
       district: farmer.district,
       clusterName: farmer.clusterName,
       decision,
@@ -308,7 +311,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       title: `${OUTCOME_TITLES[outcome.status]} · ${shortName(farmer)}`,
       detail: outcome.detail,
       farmerId: farmer.id,
-      farmerName: farmer.dummyName,
+      farmerName: farmer.name,
       district: farmer.district,
       clusterName: farmer.clusterName,
       decision,
@@ -330,7 +333,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
         title: exceptionTitle(input.exception.type),
         detail: input.exception.detail ?? input.exception.recommendation,
         farmerId: farmer.id,
-        farmerName: farmer.dummyName,
+        farmerName: farmer.name,
         district: farmer.district,
         clusterName: farmer.clusterName,
         callId: call.id,
@@ -359,12 +362,13 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
   const topGap = ranked[0];
   const secondGap = ranked[1];
   const coverage = ranked.reduce((sum, row) => sum + row.committed, 0) / ranked.reduce((sum, row) => sum + row.demand, 0);
+  const gapPhrase = (row: (typeof ranked)[number]) => row.gap > 0 ? `${row.gap.toFixed(1)}t gap` : row.gap < 0 ? `${Math.abs(row.gap).toFixed(1)}t surplus` : 'balanced';
 
   addEvent({
     atSim: 2,
     kind: 'reasoning',
     title: 'Campaign plan locked',
-    detail: `Starting coverage is ${Math.round(coverage * 100)}%. I rank ${topGap.district} (${topGap.gap.toFixed(1)}t gap) and ${secondGap.district} (${secondGap.gap.toFixed(1)}t gap) first, then farmers whose harvest windows close soonest and whose risk flags need intervention. Calls run in parallel, staggered with at most two live at once; each simulated call lasts 60–150 seconds and confirms only after the close stage.`,
+    detail: `Starting coverage is ${Math.round(coverage * 100)}%. I rank ${topGap.district} (${gapPhrase(topGap)}) and ${secondGap.district} (${gapPhrase(secondGap)}) first, then farmers whose harvest windows close soonest and whose risk flags need intervention. Calls run in parallel, staggered with at most two live at once; each call runs 60–150 seconds and confirms only after the close stage.`,
   });
 
   // 1. Confirmed call in Hausa — full stage sequence, recorded at close only.
@@ -395,7 +399,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       detail: 'Farmer confirmed 3.50t for D+1 at the 07:00 gate. The read-back and close stage completed before the record was written.',
       action: 'D+1 collection accepted at window start',
       record: confirmedRecord(3.5, 1, 0.93, [
-        'Simulated campaign call: 3.50t confirmed in Hausa after full stage sequence and close-stage read-back.',
+        'Campaign call: 3.50t confirmed in Hausa after full stage sequence and close-stage read-back.',
       ]),
     },
   });
@@ -410,7 +414,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     decisionAtSim: 34,
     stages: {
       ringing: {
-        detail: 'Ringing the feature phone for the full simulated 68 seconds; no answer.',
+        detail: 'Ringing the feature phone for the full 68 seconds; no answer.',
       },
       greeting: { skipped: true, skipReason: 'Not reached — no answer.', detail: 'Skipped: no answer.' },
       quantity: { skipped: true, skipReason: 'Not reached — no answer.', detail: 'Skipped: no answer.' },
@@ -436,13 +440,13 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     id: 'EX-SIDESELL-001',
     type: 'side-selling',
     farmerId: f67.id,
-    farmerName: f67.dummyName,
+    farmerName: f67.name,
     district: f67.district,
     clusterName: f67.clusterName,
     issue: 'Declined / side-sold: farmer says a side-seller offered a higher price',
-    detail: `Farmer declined the plant offer on a simulated call. Baseline risk score was ${Math.round(riskScore(f67) * 100)}% (payment delay + missed confirmation + price-gap exposure). The agent recommends an early collection and a simulated loyalty reward to try to win the supply back, and has already scheduled a replacement call.`,
+    detail: `Farmer declined the plant offer on a campaign call. Baseline risk score was ${Math.round(riskScore(f67) * 100)}% (payment delay + missed confirmation + price-gap exposure). The agent recommends an early collection and a loyalty reward to try to win the supply back, and has already scheduled a replacement call.`,
     tonnesAtStake: f67.expectedYieldTonnes,
-    recommendation: 'Approve early collection + ₦2,500 simulated loyalty reward to try to win the supply back, or dismiss and rely on the replacement call.',
+    recommendation: 'Approve early collection + ₦2,500 loyalty reward to try to win the supply back, or dismiss and rely on the replacement call.',
     rewardAmount: 2500,
     harvestDay: f67.harvestWindow.startDay,
   };
@@ -506,7 +510,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       detail: 'Farmer confirmed 1.40t of the expected 2.32t for D+2. The 1.40t is recorded after close; the 0.92t shortfall triggers a gap search in Warri South.',
       action: 'Record 1.40t; search Warri South for the 0.92t gap',
       record: confirmedRecord(1.4, 2, 0.9, [
-        'Simulated campaign call: partial quantity — 1.40t confirmed in Pidgin of 2.32t expected; shortfall triggers gap search.',
+        'Campaign call: partial quantity — 1.40t confirmed in Pidgin of 2.32t expected; shortfall triggers gap search.',
       ]),
     },
     followUp: 'gap-fill',
@@ -534,7 +538,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       detail: 'Replacement call confirmed 3.21t for D+1 after the earlier decline. The replacement more than covers the declined 3.25t expected in Kano North.',
       action: 'Replacement call recovered 3.21t in Kano North',
       record: confirmedRecord(3.21, 1, 0.92, [
-        'Simulated replacement call: 3.21t confirmed in Hausa after F-067 declined/side-sold.',
+        'Replacement call: 3.21t confirmed in Hausa after F-067 declined/side-sold.',
       ]),
     },
     followUp: 'replacement',
@@ -562,7 +566,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       detail: 'Gap-fill call confirmed 1.19t for D+2, closing the 0.92t shortfall from the partial call and adding a small surplus.',
       action: 'Gap-fill call closes the 0.92t shortfall; 1.19t added',
       record: confirmedRecord(1.19, 2, 0.92, [
-        'Simulated gap-fill call: 1.19t confirmed in Pidgin after partial quantity on F-011.',
+        'Gap-fill call: 1.19t confirmed in Pidgin after partial quantity on F-011.',
       ]),
     },
     followUp: 'gap-fill',
@@ -578,7 +582,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     decisionAtSim: 314,
     stages: {
       quantity: {
-        detail: 'Farmer is in the market and asks the agent to call back later; callback requested for simulated campaign time 09:26 (t=566).',
+        detail: 'Farmer is in the market and asks the agent to call back later; callback requested for campaign time 09:26 (t=566).',
       },
       baskets: { skipped: true, skipReason: 'Deferred to scheduled callback.', detail: 'Skipped: deferred to callback.' },
       'day-gate': { skipped: true, skipReason: 'Deferred to scheduled callback.', detail: 'Skipped: deferred to callback.' },
@@ -589,8 +593,8 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     outcome: {
       status: 'callback',
       tonnes: 0,
-      detail: 'Farmer asked to be called back later. No quantity is counted. The agent rescheduled a callback for simulated campaign time 09:26 (t=566) and kept the original harvest window in view.',
-      action: 'Callback scheduled for simulated campaign time 09:26; no quantity recorded yet',
+      detail: 'Farmer asked to be called back later. No quantity is counted. The agent rescheduled a callback for campaign time 09:26 (t=566) and kept the original harvest window in view.',
+      action: 'Callback scheduled for campaign time 09:26; no quantity recorded yet',
       followUpCallId: 'CALL-12',
     },
     followUp: 'callback',
@@ -601,7 +605,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     id: 'EX-CONFLICT-002',
     type: 'conflict',
     farmerId: f19.id,
-    farmerName: f19.dummyName,
+    farmerName: f19.name,
     district: f19.district,
     clusterName: f19.clusterName,
     issue: 'Conflicting quantities: earlier call 1.75t versus this call 2.60t',
@@ -642,7 +646,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
         harvestDay: f19.harvestWindow.startDay,
         status: 'conflict',
         confidence: 0.62,
-        notes: ['Simulated campaign call: duplicate calls disagreed (1.75t versus 2.60t). Excluded until clarification.'],
+        notes: ['Campaign call: duplicate calls disagreed (1.75t versus 2.60t). Excluded until clarification.'],
         countsTowardVerdict: false,
       },
     },
@@ -671,7 +675,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       detail: 'Farmer confirmed 2.25t for D+1. This keeps the high-coverage Enugu East district from becoming tomorrow’s bottleneck.',
       action: 'Reinforcement confirmation in Igbo',
       record: confirmedRecord(2.25, 1, 0.94, [
-        'Simulated campaign call: 2.25t confirmed in Igbo after full stage sequence.',
+        'Campaign call: 2.25t confirmed in Igbo after full stage sequence.',
       ]),
     },
   });
@@ -698,7 +702,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       detail: 'Aggregator escalation reached the farmer. Farmer confirmed 1.58t for D+2 on the single scheduled retry.',
       action: 'Confirmed on scheduled retry after aggregator escalation',
       record: confirmedRecord(1.58, 2, 0.88, [
-        'Simulated campaign retry: aggregator escalation succeeded; 1.58t confirmed for D+2.',
+        'Campaign retry: aggregator escalation succeeded; 1.58t confirmed for D+2.',
       ]),
     },
     followUp: 'retry',
@@ -727,7 +731,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       action: 'Basket weight confirmed: 52 × 18kg = 0.936t',
       record: {
         ...confirmedRecord(0.936, 4, 0.91, [
-          'Simulated campaign call: 52 baskets × 18kg = 0.936t confirmed in Hausa after basket clarification and close-stage read-back.',
+          'Campaign call: 52 baskets × 18kg = 0.936t confirmed in Hausa after basket clarification and close-stage read-back.',
         ]),
         basketConfirmed: true,
       },
@@ -742,7 +746,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     startedAtSim: 566,
     durationSim: 76,
     decisionAtSim: 560,
-    decisionNote: 'Rescheduled callback requested by the farmer during the earlier call (simulated campaign time 09:26).',
+    decisionNote: 'Rescheduled callback requested by the farmer during the earlier call (campaign time 09:26).',
     relatedCallId: 'CALL-07',
     stages: {
       quantity: { detail: 'Farmer now confirms 1.60t of the expected 1.92t for D+5–D+7.' },
@@ -753,10 +757,10 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     outcome: {
       status: 'confirmed',
       tonnes: 1.6,
-      detail: 'The rescheduled callback reached the farmer at the promised simulated time. Farmer confirmed 1.60t for D+5.',
+      detail: 'The rescheduled callback reached the farmer at the promised campaign time. Farmer confirmed 1.60t for D+5.',
       action: 'Callback kept; 1.60t confirmed for D+5',
       record: confirmedRecord(1.6, 5, 0.9, [
-        'Simulated rescheduled callback: 1.60t confirmed in Hausa for D+5.',
+        'Rescheduled callback: 1.60t confirmed in Hausa for D+5.',
       ]),
     },
     followUp: 'callback',
@@ -782,7 +786,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
       detail: 'Farmer confirmed 3.46t for D+1 after the respectful Yoruba elder-register greeting and full read-back.',
       action: 'D+1 confirmation in Yoruba with elder-register greeting',
       record: confirmedRecord(3.46, 1, 0.94, [
-        'Simulated campaign call: 3.46t confirmed in Yoruba after respectful elder-register greeting and full stage sequence.',
+        'Campaign call: 3.46t confirmed in Yoruba after respectful elder-register greeting and full stage sequence.',
       ]),
     },
   });
@@ -792,13 +796,13 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     id: 'EX-PRICE-003',
     type: 'price-reward',
     farmerId: f25.id,
-    farmerName: f25.dummyName,
+    farmerName: f25.name,
     district: f25.district,
     clusterName: f25.clusterName,
     issue: 'Price/reward request: ₦2,000 transport support',
     detail: 'Farmer confirmed 1.52t but will hold it for the plant only if transport support is approved. The agent did not promise anything; 0t is counted until a human decides.',
     tonnesAtStake: 1.52,
-    recommendation: 'Approve the simulated ₦2,000 reward to hold 1.52t, or dismiss and hold at standard terms.',
+    recommendation: 'Approve the ₦2,000 reward to hold 1.52t, or dismiss and hold at standard terms.',
     rewardAmount: 2000,
     harvestDay: f25.harvestWindow.startDay,
   };
@@ -835,9 +839,9 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     atSim: 110,
     kind: 'reasoning',
     title: `Unreachable → aggregator escalation: ${shortName(f43)}`,
-    detail: 'Two dial attempts timed out. I did not guess supply. I routed the name, harvest window, and expected 2.10t to the Dawakin Zone aggregator and scheduled one retry for simulated campaign time 08:00 (t=480).',
+    detail: 'Two dial attempts timed out. I did not guess supply. I routed the name, harvest window, and expected 2.10t to the Dawakin Zone aggregator and scheduled one retry for campaign time 08:00 (t=480).',
     farmerId: f43.id,
-    farmerName: f43.dummyName,
+    farmerName: f43.name,
     district: f43.district,
     clusterName: f43.clusterName,
     followUp: 'escalation',
@@ -848,9 +852,9 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     atSim: 210,
     kind: 'reasoning',
     title: `Declined / side-sold → risk intervention + replacement: ${shortName(f67)}`,
-    detail: `Farmer declined because a side-seller offered a higher price. I queued a human risk intervention (early collection + ₦2,500 simulated loyalty reward) and scheduled a replacement call to ${shortName(f44)} in Gwarzo Road at simulated t=230.`,
+    detail: `Farmer declined because a side-seller offered a higher price. I queued a human risk intervention (early collection + ₦2,500 loyalty reward) and scheduled a replacement call to ${shortName(f44)} in Gwarzo Road at campaign t=230.`,
     farmerId: f67.id,
-    farmerName: f67.dummyName,
+    farmerName: f67.name,
     district: f67.district,
     clusterName: f67.clusterName,
     followUp: 'replacement',
@@ -861,9 +865,9 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     atSim: 258,
     kind: 'reasoning',
     title: `Partial quantity → gap search: ${shortName(f11)}`,
-    detail: `Farmer confirmed 1.40t of the expected 2.32t, leaving a 0.92t shortfall. I am searching Warri South for a nearby farmer whose harvest window is still open. I selected ${shortName(f10)} in Udu Loop and start the gap-fill call at simulated t=270.`,
+    detail: `Farmer confirmed 1.40t of the expected 2.32t, leaving a 0.92t shortfall. I am searching Warri South for a nearby farmer whose harvest window is still open. I selected ${shortName(f10)} in Udu Loop and start the gap-fill call at campaign t=270.`,
     farmerId: f11.id,
-    farmerName: f11.dummyName,
+    farmerName: f11.name,
     district: f11.district,
     clusterName: f11.clusterName,
     followUp: 'gap-fill',
@@ -874,9 +878,9 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     atSim: 388,
     kind: 'reasoning',
     title: `Callback rescheduled: ${shortName(f20)}`,
-    detail: 'Farmer asked to be called back later. I booked the callback for simulated campaign time 09:26 (t=566) and kept the original D+5–D+7 harvest window in view. No tonnes are counted until that callback completes.',
+    detail: 'Farmer asked to be called back later. I booked the callback for campaign time 09:26 (t=566) and kept the original D+5–D+7 harvest window in view. No tonnes are counted until that callback completes.',
     farmerId: f20.id,
-    farmerName: f20.dummyName,
+    farmerName: f20.name,
     district: f20.district,
     clusterName: f20.clusterName,
     followUp: 'callback',
@@ -895,7 +899,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     atSim: 740,
     kind: 'system',
     title: 'Run complete',
-    detail: 'Simulated campaign finished: 14 staggered calls (max 2 parallel), simulated durations 64–108s. Outcomes: 8 confirmed, 1 partial, 1 declined/side-sold, 1 unreachable, 1 callback rescheduled, 1 conflict, 1 price/reward request. Only true approvals reached the human queue.',
+    detail: 'Campaign finished: 14 staggered calls (max 2 parallel), call durations 64–108s. Outcomes: 8 confirmed, 1 partial, 1 declined/side-sold, 1 unreachable, 1 callback rescheduled, 1 conflict, 1 price/reward request. Only true approvals reached the human queue.',
   });
 
   const events: CampaignEvent[] = eventDrafts
@@ -911,7 +915,7 @@ export function campaignPlan(farmers: Farmer[], records: SupplyRecord[] = []): C
     calls: [...calls].sort((a, b) => a.startedAtSim - b.startedAtSim),
     totalSimSeconds,
     acceleration: CAMPAIGN_ACCELERATION,
-    summary: '14 staggered calls (max 2 parallel) · simulated durations 64–108s · accelerated playback',
+    summary: '14 staggered calls (max 2 parallel) · call durations 64–108s · accelerated timeline',
   };
 }
 
@@ -934,7 +938,7 @@ export function initialExceptions(records: SupplyRecord[]): ExceptionTask[] {
       district: conflict.district,
       clusterName: conflict.clusterName,
       issue: `Existing seed conflict: ${previous.toFixed(2)}t versus ${conflict.tonnes.toFixed(2)}t`,
-      detail: 'Seed dummy record flagged because a second call gave a different quantity. Excluded from counted supply until a human resolves it.',
+      detail: 'Seed record flagged because a second call gave a different quantity. Excluded from counted supply until a human resolves it.',
       tonnesAtStake: Number(conflict.tonnes.toFixed(2)),
       recommendation: 'Keep the value with the stronger read-back, dismiss the other, then recount trucks.',
       status: 'pending',

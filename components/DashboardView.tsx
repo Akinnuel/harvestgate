@@ -4,7 +4,14 @@ import { AUTO_START_COVERAGE_THRESHOLD, SATIABLE_COVERAGE_THRESHOLD, SUNDAY_ACCE
 import { SLOT_CAPACITY_TRUCKS } from '@/lib/data';
 import { formatSimClock } from '@/lib/sim';
 import type { OrchestratedCall, PlantSettings, SundayException, Truckload } from '@/lib/types';
-import type { SettingsVerdict } from '@/lib/sunday';
+import type { SettingsDistrictRow, SettingsVerdict } from '@/lib/sunday';
+
+function formatDistrictGap(gap: number) {
+  const rounded = Number(gap.toFixed(1));
+  if (rounded === 0) return '0.0t';
+  // gap = demand - committed: a positive gap is a deficit, a negative gap is a surplus.
+  return rounded > 0 ? `-${rounded.toFixed(1)}t` : `+${Math.abs(rounded).toFixed(1)}t`;
+}
 
 export default function DashboardView({
   verdict,
@@ -18,7 +25,7 @@ export default function DashboardView({
   truckloads,
 }: {
   verdict: SettingsVerdict;
-  districts: Array<{ district: string; demand: number; committed: number; fill: number; gap: number }>;
+  districts: SettingsDistrictRow[];
   calls: OrchestratedCall[];
   simTime: number;
   running: boolean;
@@ -33,6 +40,11 @@ export default function DashboardView({
   const gapFillCalls = calls.filter((call) => call.purpose === 'gap fill');
   const tomorrowLoads = truckloads.filter((load) => load.day === 1);
   const gateHours = settingsGateHours(settings);
+  const districtDemandTotal = districts.reduce((sum, row) => sum + row.demand, 0);
+  const districtCommittedTotal = districts.reduce((sum, row) => sum + row.committed, 0);
+  const districtSignedGapTotal = districts.reduce((sum, row) => sum + row.gap, 0);
+  const verdictHasSurplus = verdict.gapTonnes < 0;
+  const verdictHasDeficit = verdict.gapTonnes > 0;
 
   return (
     <section className="stack">
@@ -50,9 +62,14 @@ export default function DashboardView({
           <dl className="verdict-facts">
             <div><dt>{settings.crop} need</dt><dd>{verdict.needTonnes.toFixed(0)}t</dd></div>
             <div><dt>Committed</dt><dd>{verdict.committedTonnes.toFixed(1)}t</dd></div>
-            <div><dt>Gap</dt><dd className="accent">{verdict.gapTonnes.toFixed(1)}t</dd></div>
+            <div>
+              <dt>{verdictHasSurplus ? 'Surplus' : 'Gap'}</dt>
+              <dd className={verdictHasDeficit ? 'accent' : verdictHasSurplus ? 'surplus' : 'muted'}>
+                {verdictHasSurplus ? `+${Math.abs(verdict.gapTonnes).toFixed(1)}t` : `${verdict.gapTonnes.toFixed(1)}t`}
+              </dd>
+            </div>
           </dl>
-          <p className="helper">Counts confirmed and partial call outcomes; unverified rows stay out of the total. The campaign auto-started because coverage was below the {Math.round(AUTO_START_COVERAGE_THRESHOLD * 100)}% gap trigger.</p>
+          <p className="helper">Based on confirmed supply from full and partial call outcomes; unverified rows stay out of the total. The campaign auto-started because coverage was below the {Math.round(AUTO_START_COVERAGE_THRESHOLD * 100)}% gap trigger.</p>
         </article>
 
         <article className="card agent-card">
@@ -63,7 +80,7 @@ export default function DashboardView({
             <div className="metric"><strong>{pending}</strong><span>exceptions</span></div>
             <div className="metric"><strong>{formatNaira(settings.targetPricePerTonne)}</strong><span>target / tonne</span></div>
           </div>
-          <div className="sim-status"><span className="pill pill-live">sim clock {formatSimClock(simTime)}</span><span>{SUNDAY_ACCELERATION}× accelerated playback · natural calls are 90–240 simulated seconds</span></div>
+          <div className="sim-status"><span className="pill pill-live">Campaign clock {formatSimClock(simTime)}</span><span>{SUNDAY_ACCELERATION}× accelerated timeline · natural calls run 90–240 seconds</span></div>
           {gapFillCalls.length > 0 && (
             <p className="helper">
               Gap-fill wave: {gapFillCalls.length} backup call{gapFillCalls.length === 1 ? '' : 's'} from the next harvest window pull early harvest forward to reach the {Math.round(SATIABLE_COVERAGE_THRESHOLD * 100)}% satiable target.
@@ -75,17 +92,35 @@ export default function DashboardView({
 
       <div className="home-secondary">
         <article className="card">
-          <div className="card-head"><span>Where the weekly gap sits</span><span className="muted">counted outcomes</span></div>
+          <div className="card-head"><span>District supply balance</span><span className="muted">confirmed supply</span></div>
           <ul className="district-list">
-            {districts.map((row) => (
-              <li key={row.district}>
-                <span>{row.district}</span>
-                <span className="track"><span style={{ width: `${row.fill * 100}%` }} /></span>
-                <strong>{Math.round(row.fill * 100)}%</strong>
-                <span className="accent">-{row.gap.toFixed(0)}t</span>
-              </li>
-            ))}
+            {districts.map((row) => {
+              const fillPct = Math.round(row.fill * 100);
+              const barWidth = Math.min(100, Math.max(0, row.fill * 100));
+              const deficit = row.gap > 0;
+              const surplus = row.gap < 0;
+              return (
+                <li key={row.district}>
+                  <span>{row.district}</span>
+                  <span className="track" aria-hidden="true"><span style={{ width: `${barWidth}%` }} /></span>
+                  <strong title={`${fillPct}% of ${row.demand.toFixed(1)}t need confirmed`}>{fillPct}%</strong>
+                  <span
+                    className={deficit ? 'accent' : surplus ? 'surplus' : 'muted'}
+                    title={deficit
+                      ? `Deficit: ${row.gap.toFixed(1)}t short of need`
+                      : surplus
+                        ? `Surplus: ${Math.abs(row.gap).toFixed(1)}t above need`
+                        : 'Balanced'}
+                  >
+                    {formatDistrictGap(row.gap)}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
+          <div className="card-foot">
+            Need {districtDemandTotal.toFixed(0)}t allocated · {districtCommittedTotal.toFixed(2)}t confirmed · signed gap (demand − supply) {districtSignedGapTotal >= 0 ? '+' : ''}{districtSignedGapTotal.toFixed(2)}t = overall gap {verdict.gapTonnes.toFixed(2)}t. Row signs show − deficit / + surplus; bars cap at 100%.
+          </div>
         </article>
 
         <article className="card">
@@ -96,7 +131,7 @@ export default function DashboardView({
               return <div className={`slot ${count >= SLOT_CAPACITY_TRUCKS ? 'full' : ''}`} key={hour}><strong>{String(hour).padStart(2, '0')}:00</strong><span>{count}/{SLOT_CAPACITY_TRUCKS}</span></div>;
             })}
           </div>
-          <div className="card-foot">Slots are derived from counted rows and the plant gate-hour settings.</div>
+          <div className="card-foot">Slots are derived from confirmed rows and the plant gate-hour settings.</div>
         </article>
       </div>
     </section>

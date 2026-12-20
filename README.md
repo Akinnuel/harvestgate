@@ -6,12 +6,12 @@ HarvestGate is an agentic call-centre for food factories that depend on thousand
 
 Live demo: https://harvestgate-alpha.vercel.app/
 
-> Dummy-data disclosure: every farmer, name, phone, call, transcript, tonnage, price, reward and receipt is synthetic and labelled in the app. No real farmers, telephony, payments or personal data. Calls are a deterministic simulation with a labelled accelerated clock. Voice lines in the peep panel are requested from real TTS providers when keys are configured; if a provider fails, the panel says so instead of passing off a browser voice as the provider.
+> Dummy-data disclosure: every farmer, name, phone, call, transcript, tonnage, price, reward and receipt is synthetic; the disclosure lives here and in the demo narration, not plastered across the product UI. No real farmers, telephony, payments or personal data. Calls are a deterministic simulation with a labelled accelerated clock. Voice lines in the peep panel are requested from real TTS providers when keys are configured; if a provider fails, the panel says so instead of passing off a browser voice as the provider.
 
 ## Exact line of use
 
 1. **Settings.** The plant sets weekly need (default 28t tomato), target price (₦145,000/t), haggle ceiling (₦165,000/t), loyalty reward (₦2,500) and gate hours (06:00 to 16:00). Agents may agree any price at or below the ceiling. Above the ceiling, the call escalates to the plant as a price exception and no tonnes are counted.
-2. **Farmer sheet.** 1,000 dummy farmers with language, district, cluster, crop, planting and expected-harvest dates staggered across 365 days and 52 weeks, because real harvests never land at the same time. Rows are searchable, filterable, editable, and new rows can be added. This week's due slice drives the demo.
+2. **Farmer sheet.** 1,000 dummy farmers with language, district, cluster, crop, planting and expected-harvest dates staggered across 365 days and 52 weeks, because real harvests never land at the same time. Rows are searchable, filterable, editable, and new rows can be added. The sheet sorts by nearest harvest date by default; past supplied farmers roll to their next yearly cycle. This week's due slice drives the campaign.
 3. **Supply verdict.** Dashboard shows need, committed tonnes, gap and coverage, computed only from confirmed farmer rows. Verified demo run: starts at 10.89t of 28t, **38.9%**, gap 17.11t.
 4. **Call centre, auto-orchestrated.** No manual Run button. Coverage below the 85% gap trigger starts the campaign by itself; the plant can pause or resume. Four parallel agent lanes work the due-week queue: queued, ringing, in conversation, haggling, confirmed, partial, declined, unreachable, callback, conflict, escalated. Calls last 90 to 240 simulated seconds at 12x labelled playback. The calendar clock accelerates, the human conversation does not. Not everybody confirms.
 5. **Haggling.** Farmer asks, agent counters at target, they settle at or below ceiling, or escalate. Agreed price, baskets, basket weight, tonnes, harvest day and gate slot write back to the farmer's sheet row.
@@ -26,7 +26,7 @@ Provider split judged by ear per language, elder respect register throughout: gr
 
 - **Spitch** for Yoruba TTS, tone-marked elder register, Sade and Segun voices.
 - **YarnGPT** for Hausa, Igbo and Nigerian Pidgin TTS.
-- **Gemini Live** for the secondary live voice-to-voice mode, ephemeral server-minted token, 16kHz in, 24kHz out.
+- **Gemini Live** wiring remains in the codebase for live voice-to-voice, ephemeral server-minted token, 16kHz in, 24kHz out; the plant-facing path is peep, which needs no microphone.
 - Peep uses different agent and farmer voices. Provider failure shows an honest unavailable state. No system or browser voice is presented as a provider.
 
 Known voice limit: Yoruba quality still needs fine-tuning on Nigerian agricultural speech, basket quantities, dates and code-switching, with native-speaker tonal review. That partnership is part of the ask.
@@ -53,17 +53,17 @@ FIREWORKS_API_KEY=        # optional extraction, deterministic fallback otherwis
 GEMINI_API_KEY=           # Gemini Live secondary mode
 YARNGPT_API_KEY=          # Hausa/Igbo/Pidgin TTS
 SPITCH_API_KEY=           # Yoruba TTS
-NEXT_PUBLIC_SUPABASE_URL=       # optional shared demo persistence
+NEXT_PUBLIC_SUPABASE_URL=       # optional per-visitor persistence
 NEXT_PUBLIC_SUPABASE_ANON_KEY=  # run supabase/schema.sql first
 ```
 
-Persistence: Supabase single demo row when configured, otherwise browser localStorage, labelled in the UI. Reset dummy demo before recording so the auto-start run is clean.
+Persistence: every visitor gets their own seeded workspace, so a judge can walk in at any time as the plant manager and the agents are already working. State is kept per visitor in browser localStorage, with an optional Supabase row per visitor (`visitor-<uuid>`, see `supabase/schema.sql`) when configured; there is no shared demo row for visitors to overwrite. A returning visitor's campaign advances by elapsed time, and a completed campaign rolls into the next due week, so the call centre keeps working. Use Reset workspace for a clean auto-start run before recording.
 
 ## Demo walkthrough
 
-1. Reset dummy demo. Dashboard verdict: 38.9%, gap 17.11t, campaign already auto-running.
+1. Open the live link (or Reset workspace). Dashboard verdict: 38.9%, gap 17.11t, campaign already auto-running in your own seeded workspace.
 2. Settings: need 28t, target ₦145,000/t, ceiling ₦165,000/t. Agents haggle inside these bounds.
-3. Farmer sheet: 1,000 farmers across the year calendar, this week due slice highlighted.
+3. Farmer sheet: 1,000 farmers across the year calendar, nearest harvest first, this week due slice driving the queue.
 4. Call centre: four lanes working the queue, mixed outcomes, haggling states, exceptions forming.
 5. Peep one live call and listen. Transcript, translation, extraction, agreed price.
 6. Approve one exception. Operations: truckloads, gate slots, loyalty ledger.
@@ -75,8 +75,8 @@ Persistence: Supabase single demo row when configured, otherwise browser localSt
 - Peep transcript lines are templated to the extraction; native-speaker review is pending, Yoruba especially.
 - Risk scores and expected recovery are transparent heuristics, not calibrated probabilities.
 - Truck packing is a local heuristic, not a vehicle-routing solver.
-- Supabase demo row is shared; reset before recording. Never store real data in it.
-- Secondary mic live-call mode depends on browser microphone permission; the peep path is the demo centrepiece precisely so the plant needs no mic.
+- Workspaces are per visitor; never store real data in a demo workspace. The optional Supabase visitor-row policies in `supabase/schema.sql` must be applied in the Supabase dashboard before visitor rows sync there; localStorage is authoritative until then.
+- Peep is the centrepiece precisely so the plant needs no mic; peep audio itself should be ear-checked on the recording device before the demo take.
 
 ## Prior concept disclosure
 

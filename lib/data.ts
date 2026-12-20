@@ -11,6 +11,35 @@ function mulberry32(seed: number) {
   };
 }
 
+export const CURRENT_DATE = '2026-12-20';
+
+export function rollHarvestDate(date: unknown, currentDate = CURRENT_DATE): string {
+  const safeCurrent = typeof currentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(currentDate)
+    ? currentDate
+    : CURRENT_DATE;
+  let normalized = '';
+  if (typeof date === 'string') normalized = date.trim();
+  else if (date instanceof Date && !Number.isNaN(date.getTime())) normalized = date.toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return safeCurrent;
+  const [year, month, day] = normalized.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
+    return safeCurrent;
+  }
+  let rolledYear = year;
+  let candidate = normalized;
+  while (candidate < safeCurrent) {
+    rolledYear += 1;
+    candidate = `${rolledYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  return candidate;
+}
+
+export function addIsoDays(date: string, days: number): string {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
 export const DISTRICTS = [
   { name: 'Ilorin West', language: 'Yoruba', fill: 0.93 },
   { name: 'Enugu East', language: 'Igbo', fill: 0.90 },
@@ -31,18 +60,18 @@ export const DISTRICT_DEMAND_SHARE: Record<string, number> = {
 };
 
 export const clusters: Cluster[] = [
-  { id: 'C01', name: 'Asa North', district: 'Ilorin West', aggregator: 'Aggregator Bode (dummy)' },
-  { id: 'C02', name: 'Oke-Oyi', district: 'Ilorin West', aggregator: 'Aggregator Tunde (dummy)' },
-  { id: 'C03', name: 'Otan Metro', district: 'Ilorin West', aggregator: 'Aggregator Ayo (dummy)' },
-  { id: 'C04', name: 'Nike Ridge', district: 'Enugu East', aggregator: 'Aggregator Chidi (dummy)' },
-  { id: 'C05', name: 'Emene East', district: 'Enugu East', aggregator: 'Aggregator Ngozi (dummy)' },
-  { id: 'C06', name: 'Abakpa Belt', district: 'Enugu East', aggregator: 'Aggregator Obi (dummy)' },
-  { id: 'C07', name: 'Dawakin Zone', district: 'Kano North', aggregator: 'Aggregator Sadiya (dummy)' },
-  { id: 'C08', name: 'Gwarzo Road', district: 'Kano North', aggregator: 'Aggregator Ibrahim (dummy)' },
-  { id: 'C09', name: 'Tofa Corridor', district: 'Kano North', aggregator: 'Aggregator Amina (dummy)' },
-  { id: 'C10', name: 'Udu Loop', district: 'Warri South', aggregator: 'Aggregator Ejiro (dummy)' },
-  { id: 'C11', name: 'Effurun Gate', district: 'Warri South', aggregator: 'Aggregator Preye (dummy)' },
-  { id: 'C12', name: 'Uvwie North', district: 'Warri South', aggregator: 'Aggregator Tone (dummy)' },
+  { id: 'C01', name: 'Asa North', district: 'Ilorin West', aggregator: 'Aggregator Bode' },
+  { id: 'C02', name: 'Oke-Oyi', district: 'Ilorin West', aggregator: 'Aggregator Tunde' },
+  { id: 'C03', name: 'Otan Metro', district: 'Ilorin West', aggregator: 'Aggregator Ayo' },
+  { id: 'C04', name: 'Nike Ridge', district: 'Enugu East', aggregator: 'Aggregator Chidi' },
+  { id: 'C05', name: 'Emene East', district: 'Enugu East', aggregator: 'Aggregator Ngozi' },
+  { id: 'C06', name: 'Abakpa Belt', district: 'Enugu East', aggregator: 'Aggregator Obi' },
+  { id: 'C07', name: 'Dawakin Zone', district: 'Kano North', aggregator: 'Aggregator Sadiya' },
+  { id: 'C08', name: 'Gwarzo Road', district: 'Kano North', aggregator: 'Aggregator Ibrahim' },
+  { id: 'C09', name: 'Tofa Corridor', district: 'Kano North', aggregator: 'Aggregator Amina' },
+  { id: 'C10', name: 'Udu Loop', district: 'Warri South', aggregator: 'Aggregator Ejiro' },
+  { id: 'C11', name: 'Effurun Gate', district: 'Warri South', aggregator: 'Aggregator Preye' },
+  { id: 'C12', name: 'Uvwie North', district: 'Warri South', aggregator: 'Aggregator Tone' },
 ];
 
 const givenNames = [
@@ -55,7 +84,7 @@ export const farmers: SheetFarmer[] = Array.from({ length: 1000 }, (_, i) => {
   const cluster = clusters[i % clusters.length];
   const random = mulberry32(1000 + i * 7919);
   // Exactly staggered across 365 days: about 2-3 farmers start harvest each day,
-  // so the demo week is a real slice of the year calendar rather than one static event.
+  // so the campaign week is a real slice of the year calendar rather than one static event.
   const startDay = 1 + Math.floor((i * 365) / 1000);
   const endDay = Math.min(365, startDay + 1 + Math.floor(random() * 3));
   const expected = 0.8 + random() * 2.7;
@@ -63,7 +92,7 @@ export const farmers: SheetFarmer[] = Array.from({ length: 1000 }, (_, i) => {
   const harvestDate = new Date(Date.UTC(2026, 0, 5 + startDay - 1)).toISOString().slice(0, 10);
   return {
     id: `F-${String(i + 1).padStart(4, '0')}`,
-    dummyName: `${givenNames[i % givenNames.length]} ${familyNames[Math.floor(i / givenNames.length) % familyNames.length]} (dummy)`,
+    name: `${givenNames[i % givenNames.length]} ${familyNames[Math.floor(i / givenNames.length) % familyNames.length]}`,
     clusterId: cluster.id,
     clusterName: cluster.name,
     district: cluster.district,
@@ -116,7 +145,7 @@ export const initialRecords: SupplyRecord[] = Array.from({ length: 22 }, (_, i) 
   return {
     id: `SR-${String(i + 1).padStart(3, '0')}`,
     farmerId: farmer.id,
-    farmerName: farmer.dummyName,
+    farmerName: farmer.name,
     clusterId: farmer.clusterId,
     clusterName: farmer.clusterName,
     district: farmer.district,
@@ -130,10 +159,10 @@ export const initialRecords: SupplyRecord[] = Array.from({ length: 22 }, (_, i) 
     source: 'seed',
     extractionMode: 'deterministic',
     notes: conflict
-      ? ['Seed dummy record: second call gave a different quantity; excluded until resolved.']
+      ? ['Seed record: second call gave a different quantity; excluded until resolved.']
       : needsReview
-        ? ['Seed dummy record: short answer on quantity; queued for aggregator review.']
-        : ['Seed dummy record: voice confirmation captured.'],
+        ? ['Seed record: short answer on quantity; queued for aggregator review.']
+        : ['Seed record: voice confirmation captured.'],
     duplicateOf: conflict ? 'SR-003' : undefined,
     previousTonnes: conflict ? 2.15 : undefined,
     countsTowardVerdict: false,
@@ -163,7 +192,7 @@ export function liveVerdict(records: SupplyRecord[]): LiveVerdict {
   );
   const committed = Number((committedTotal + securedToday).toFixed(1));
   const coverage = committed / totalDemand;
-  const gap = Math.max(0, totalDemand - committed);
+  const gap = Number((totalDemand - committed).toFixed(1));
   const verdict = coverage >= 0.95 ? 'Supply secured' : coverage >= 0.85 ? 'Nearly there' : coverage >= 0.7 ? 'At risk' : 'Not enough';
   return { totalDemand, committed, coverage, gap, securedToday, verdict };
 }
@@ -173,6 +202,7 @@ export interface DistrictSummary {
   demand: number;
   committed: number;
   fill: number;
+  // Signed gap = demand - committed. Positive is a deficit; negative is a surplus.
   gap: number;
 }
 
@@ -188,8 +218,8 @@ export function districtSummaryRows(records: SupplyRecord[]): DistrictSummary[] 
       district: district.name,
       demand: districtDemand,
       committed,
-      fill: Math.min(1, committed / districtDemand),
-      gap: Math.max(0, districtDemand - committed),
+      fill: districtDemand > 0 ? committed / districtDemand : 0,
+      gap: districtDemand - committed,
     };
   }).sort((a, b) => b.gap - a.gap || a.district.localeCompare(b.district));
 }
@@ -309,11 +339,11 @@ export function buildTruckloads(records: SupplyRecord[]): Truckload[] {
 
 export const initialRewards: RewardReceipt[] = [
   {
-    id: 'MOCK-RCPT-001',
+    id: 'RCPT-001',
     farmerId: 'F-016',
-    farmerName: farmers[15].dummyName,
+    farmerName: farmers[15].name,
     amountNaira: 2500,
-    reason: 'Two days early delivery (dummy)',
+    reason: 'Two days early delivery',
     issuedAt: 1_760_100_000_000,
     state: 'settled',
   },

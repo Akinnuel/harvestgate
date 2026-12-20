@@ -1,4 +1,4 @@
-export const CAMPAIGN_ACCELERATION = 20; // 1 real second ≈ 20 simulated seconds
+export const CAMPAIGN_ACCELERATION = 20; // 1 real second ≈ 20 campaign seconds
 export const MIN_CALL_SIM_SECONDS = 60;
 export const MAX_CALL_SIM_SECONDS = 150;
 

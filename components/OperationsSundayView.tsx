@@ -67,7 +67,7 @@ export default function OperationsSundayView({
               ))}
             </ul>
           )}
-          <div className="card-foot">Dummy ledger only; no wallet, bank, or real money is touched.</div>
+          <div className="card-foot">Loyalty ledger only; no wallet, bank, or real money is touched.</div>
         </article>
       </div>
     </section>

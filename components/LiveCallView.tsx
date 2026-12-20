@@ -76,7 +76,7 @@ function hasConfirm(text: string) {
   return /yes|yeah|confirm|approve|agree|correct|bẹẹni|iyo|toh|eya|true/i.test(text);
 }
 
-function parseTranscriptLines(lines: TranscriptLine[], farmer: Farmer): ExtractAnswers {
+function parseTranscriptLines(lines: TranscriptLine[], farmer: Farmer | null): ExtractAnswers {
   const text = lines
     .filter((line) => line.speaker === 'agent' || line.speaker === 'farmer')
     .map((line) => [line.local, line.english, line.translation].filter(Boolean).join(' '))
@@ -92,7 +92,8 @@ function parseTranscriptLines(lines: TranscriptLine[], farmer: Farmer): ExtractA
   const baskets = basketMatch ? Number(basketMatch[1]) : 0;
   const basketKg = basketMatch ? (kgMatch ? Number(kgMatch[1]) : BASKET_DEFAULT_KG) : 0;
   const tonnes = !basketMatch && tonneMatch ? Number(tonneMatch[1]) : 0;
-  const day = dayMatch ? Number(dayMatch[1] ?? dayMatch[2]) : farmer.harvestWindow.startDay;
+  const fallbackDay = Number.isFinite(farmer?.harvestWindow?.startDay) ? farmer!.harvestWindow.startDay : 1;
+  const day = dayMatch ? Number(dayMatch[1] ?? dayMatch[2]) : fallbackDay;
 
   return {
     crop: 'Tomato',
@@ -115,9 +116,10 @@ export default function LiveCallView({
   records: SupplyRecord[];
   onRecord: (record: SupplyRecord) => void;
 }) {
-  const [farmerId, setFarmerId] = useState(farmers.find((farmer) => farmer.district === 'Kano North')?.id ?? farmers[0].id);
+  const initialFarmer = farmers.find((farmer) => farmer?.district === 'Kano North') ?? farmers[0];
+  const [farmerId, setFarmerId] = useState(initialFarmer?.id ?? '');
   const [spitchVoice, setSpitchVoice] = useState<SpitchVoice>('sade');
-  const [language, setLanguage] = useState<LiveLanguage>(() => farmers.find((farmer) => farmer.district === 'Kano North')?.language ?? farmers[0].language);
+  const [language, setLanguage] = useState<LiveLanguage>(() => (initialFarmer?.language as LiveLanguage) ?? 'Yoruba');
   const [step, setStep] = useState<Step>('intro');
   const [phase, setPhase] = useState<Phase>('idle');
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('idle');
@@ -154,9 +156,9 @@ export default function LiveCallView({
   const modeRef = useRef<VoiceMode>('idle');
   const geminiFailureRef = useRef<(message: string) => void>(() => undefined);
 
-  const farmer = useMemo(() => farmers.find((item) => item.id === farmerId)!, [farmers, farmerId]);
+  const farmer = useMemo(() => farmers.find((item) => item.id === farmerId) ?? farmers[0] ?? null, [farmers, farmerId]);
   const existing = useMemo(() => records.find((record) => record.farmerId === farmerId), [records, farmerId]);
-  const selectedFarmer = useMemo(() => ({ ...farmer, language }), [farmer, language]);
+  const selectedFarmer = useMemo(() => (farmer ? { ...farmer, language } : null), [farmer, language]);
 
   useEffect(() => {
     let cancelled = false;
@@ -183,7 +185,7 @@ export default function LiveCallView({
   }, []);
 
   useEffect(() => {
-    setLanguage(farmer.language);
+    if (farmer?.language) setLanguage(farmer.language as LiveLanguage);
   }, [farmer]);
 
   useEffect(() => {
@@ -298,7 +300,7 @@ export default function LiveCallView({
 
   async function runExtraction(write: boolean) {
     const lines = transcriptRef.current;
-    if (lines.length === 0) return;
+    if (lines.length === 0 || !selectedFarmer) return;
     const answers = parseTranscriptLines(lines, selectedFarmer);
     updateDraftFromAnswers(answers);
     setExtracting(true);
@@ -324,7 +326,7 @@ export default function LiveCallView({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'unknown error';
       setExtractError(`Extraction failed (${message}). The draft remains local; retry or restart the call.`);
-      addTranscript({ speaker: 'system', english: 'Extraction failed. No dummy-data record was changed.' });
+      addTranscript({ speaker: 'system', english: 'Extraction failed. No farmer record was changed.' });
     } finally {
       setExtracting(false);
     }
@@ -464,7 +466,7 @@ export default function LiveCallView({
     setVoiceMode('idle');
     setStep('intro');
     setTranscriptLines([]);
-    setDraft({ ...DEFAULT_DRAFT, windowDay: farmer.harvestWindow.startDay });
+    setDraft({ ...DEFAULT_DRAFT, windowDay: farmer?.harvestWindow?.startDay ?? 1 });
     setExtracted(null);
     setProviderError(null);
     setExtractError(null);
@@ -477,12 +479,13 @@ export default function LiveCallView({
   }
 
   async function connectGemini() {
+    if (!farmer) throw new Error('No farmer selected.');
     setMicState('connecting');
     setProviderError(null);
     const tokenResponse = await fetch('/api/voice/token', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ farmerName: farmer.dummyName, language, clusterName: farmer.clusterName }),
+      body: JSON.stringify({ farmerName: farmer.name, language, clusterName: farmer.clusterName }),
     });
     if (!tokenResponse.ok) {
       const payload = await tokenResponse.json().catch(() => ({ error: `HTTP ${tokenResponse.status}` }));
@@ -552,10 +555,11 @@ export default function LiveCallView({
   });
 
   async function startCall() {
+    if (!farmer) return;
     resetCall();
     setPhase('connecting');
     setCallLoading(true);
-    setDraft({ ...DEFAULT_DRAFT, windowDay: farmer.harvestWindow.startDay });
+    setDraft({ ...DEFAULT_DRAFT, windowDay: farmer?.harvestWindow?.startDay ?? 1 });
     playbackRef.current = new AgentAudioPlayer();
     playbackRef.current.start();
     setMicState('connecting');
@@ -569,7 +573,7 @@ export default function LiveCallView({
 
     const greeting = speakAgentStep(
       'intro',
-      `Hello ${farmer.dummyName.replace(' (dummy)', '')}. Can we talk about your tomato harvest for the paste plant?`,
+      `Hello ${farmer.name}. Can we talk about your tomato harvest for the paste plant?`,
       true,
     )
       .catch(() => setProviderError('The warm greeting could not play. The transcript and typed replies remain available.'));
@@ -686,6 +690,17 @@ export default function LiveCallView({
             ? 'Gemini Live is unavailable, so YarnGPT speaks the agent in the selected Nigerian language. Farmer input is typed in this fallback; this is disclosed rather than claimed as live STT.'
             : 'Offline/browser speech speaks the agent and farmer replies are typed. No live provider connection is claimed.';
 
+  if (!farmer) {
+    return (
+      <section className="stack">
+        <div className="card">
+          <div className="card-head"><span>Live call window</span><span className="pill">No farmer selected</span></div>
+          <p className="empty">No farmer rows are available. Add or restore a row in the Farmer sheet, then return here.</p>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="stack">
       <div className="call-grid">
@@ -699,10 +714,10 @@ export default function LiveCallView({
 
           <div className="call-fields">
             <label className="field">
-              <span>Farmer (dummy)</span>
+              <span>Farmer</span>
               <select value={farmerId} onChange={(event) => { setFarmerId(event.target.value); resetCall(); }}>
                 {farmers.map((item) => (
-                  <option key={item.id} value={item.id}>{item.id} · {item.dummyName} · {item.language}</option>
+                  <option key={item.id} value={item.id}>{item.id} · {item.name} · {item.language}</option>
                 ))}
               </select>
             </label>
@@ -777,7 +792,7 @@ export default function LiveCallView({
             )}
             {transcript.map((line) => (
               <div key={line.id} className={`bubble ${line.speaker}`}>
-                <span className="speaker">{line.speaker === 'agent' ? 'Agent' : line.speaker === 'farmer' ? 'Farmer (dummy)' : 'System'}</span>
+                <span className="speaker">{line.speaker === 'agent' ? 'Agent' : line.speaker === 'farmer' ? 'Farmer' : 'System'}</span>
                 {line.local && <p className="local">{line.local}</p>}
                 <p>{line.english ?? line.local}</p>
                 {line.translation && <p className="translation">{line.translation}</p>}

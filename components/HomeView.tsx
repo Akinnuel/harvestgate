@@ -39,7 +39,7 @@ export default function HomeView({
   events,
   exceptions,
   truckloads,
-  demoMode,
+  seedMode,
   simTime,
   activeCalls,
   startedCalls,
@@ -58,7 +58,7 @@ export default function HomeView({
   events: CampaignEvent[];
   exceptions: ExceptionTask[];
   truckloads: Truckload[];
-  demoMode: boolean;
+  seedMode: boolean;
   simTime: number;
   activeCalls: CampaignCall[];
   startedCalls: number;
@@ -94,7 +94,7 @@ export default function HomeView({
           <div className="verdict-row" aria-live="polite">
             <div className="verdict-number">{Math.round(coverage * 100)}%</div>
             <span className={`pill ${coverage < 0.75 ? 'pill-alert' : 'pill-good'}`}>{verdictLabel}</span>
-            {demoMode && <span className="pill demo-pill">demo seed</span>}
+            {seedMode && <span className="pill calendar-pill">harvest calendar</span>}
           </div>
           <div className="supply-meter" aria-hidden="true">
             <span style={{ width: `${Math.min(100, coverage * 100)}%` }} />
@@ -102,7 +102,10 @@ export default function HomeView({
           <dl className="verdict-facts">
             <div><dt>14-day demand</dt><dd>{totalDemand.toFixed(0)}t</dd></div>
             <div><dt>Committed</dt><dd>{committed.toFixed(1)}t</dd></div>
-            <div><dt>Gap</dt><dd className="accent">{gap.toFixed(1)}t</dd></div>
+            <div>
+              <dt>{gap < 0 ? 'Surplus' : 'Gap'}</dt>
+              <dd className={gap > 0 ? 'accent' : gap < 0 ? 'surplus' : ''}>{gap < 0 ? `+${Math.abs(gap).toFixed(1)}t` : `${gap.toFixed(1)}t`}</dd>
+            </div>
           </dl>
           <p className="helper">
             Live verdict: confirmed campaign tonnes move coverage and gap immediately. Campaign calls run in parallel with staggered starts; confirmations are recorded only after the close stage. Basket conversions without a confirmed basket weight never enter this number.
@@ -124,8 +127,8 @@ export default function HomeView({
           </div>
           {(campaignState === 'planning' || campaignState === 'running' || campaignState === 'complete') && (
             <div className="sim-status" aria-live="polite">
-              <span className="pill pill-live">sim clock {formatSimClock(simTime)}</span>
-              <span>{activeCalls.length} live call{activeCalls.length === 1 ? '' : 's'} · {outcomes} outcomes · {CAMPAIGN_ACCELERATION}× accelerated playback</span>
+              <span className="pill pill-live">Campaign clock {formatSimClock(simTime)}</span>
+              <span>{activeCalls.length} live call{activeCalls.length === 1 ? '' : 's'} · {outcomes} outcomes · {CAMPAIGN_ACCELERATION}× accelerated timeline</span>
               {planSummary && <span className="muted">{planSummary}</span>}
             </div>
           )}
@@ -134,7 +137,7 @@ export default function HomeView({
             <div className="state-box state-loading" role="status">
               <span className="skeleton-line" />
               <span className="skeleton-line short" />
-              <p>Agent is planning the campaign from the deterministic seed…</p>
+              <p>Agent is planning the campaign from the harvest calendar…</p>
             </div>
           )}
 
@@ -151,10 +154,10 @@ export default function HomeView({
               : campaignState === 'planning'
                 ? 'Loading the campaign plan, district gaps, harvest windows, risk scores, and expected tonnes.'
                 : campaignState === 'running'
-                  ? 'The agent is running staggered parallel calls. Each simulated call has ringing, greeting/respect, quantity, basket clarification, day/gate, and close stages; confirmed tonnes move the verdict only after close.'
+                  ? 'The agent is running staggered parallel calls. Each call has ringing, greeting/respect, quantity, basket clarification, day/gate, and close stages; confirmed tonnes move the verdict only after close.'
                   : campaignState === 'error'
                     ? 'Retry starts a clean deterministic campaign; the previous records were reset.'
-                    : 'This run is complete. Confirmed and partial tonnes are counted; price/reward, conflict, and side-selling approvals are waiting for a human. Unreachable, callback, and declined outcomes are shown with their follow-up calls.'}
+                    : 'This run is complete. Confirmed and partial tonnes are included in confirmed supply; price/reward, conflict, and side-selling approvals are waiting for a human. Unreachable, callback, and declined outcomes are shown with their follow-up calls.'}
           </p>
           <button className="button primary" onClick={onRunAgent} disabled={busy}>
             {campaignState === 'idle'
@@ -178,7 +181,7 @@ export default function HomeView({
             Only true human approvals reach this queue: price/reward support, quantity conflicts, and side-selling interventions. Basket ambiguity stays with the aggregator.
           </p>
           {pendingExceptions.length === 0 ? (
-            <p className="empty">No human tasks right now. The agent only escalates true approvals that change counted supply.</p>
+            <p className="empty">No human tasks right now. The agent only escalates true approvals that change confirmed supply.</p>
           ) : (
             <ul className="exception-list">
               {pendingExceptions.map((item) => (
@@ -267,14 +270,18 @@ export default function HomeView({
         <article className="card">
           <div className="card-head"><span>Where the gap sits</span><span className="muted">live district coverage</span></div>
           <ul className="district-list">
-            {districts.map((row) => (
-              <li key={row.district}>
-                <span>{row.district}</span>
-                <span className="track"><span style={{ width: `${row.fill * 100}%` }} /></span>
-                <strong>{Math.round(row.fill * 100)}%</strong>
-                <span className="accent">-{row.gap.toFixed(0)}t</span>
-              </li>
-            ))}
+            {districts.map((row) => {
+              const roundedGap = Number(row.gap.toFixed(1));
+              const gapText = roundedGap === 0 ? '0.0t' : roundedGap > 0 ? `-${roundedGap.toFixed(1)}t` : `+${Math.abs(roundedGap).toFixed(1)}t`;
+              return (
+                <li key={row.district}>
+                  <span>{row.district}</span>
+                  <span className="track" aria-hidden="true"><span style={{ width: `${Math.min(100, row.fill * 100)}%` }} /></span>
+                  <strong>{Math.round(row.fill * 100)}%</strong>
+                  <span className={row.gap > 0 ? 'accent' : row.gap < 0 ? 'surplus' : 'muted'}>{gapText}</span>
+                </li>
+              );
+            })}
           </ul>
         </article>
 

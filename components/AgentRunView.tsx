@@ -72,7 +72,7 @@ export default function AgentRunView({
   progress,
   verdict,
   exceptions,
-  demoMode,
+  seedMode,
   onRunAgent,
 }: {
   events: CampaignEvent[];
@@ -85,7 +85,7 @@ export default function AgentRunView({
   progress: { done: number; total: number };
   verdict: LiveVerdict;
   exceptions: ExceptionTask[];
-  demoMode: boolean;
+  seedMode: boolean;
   onRunAgent: () => void;
 }) {
   const pendingExceptions = exceptions.filter((item) => item.status === 'pending');
@@ -109,7 +109,7 @@ export default function AgentRunView({
         <div>
           <div className="eyebrow">Autonomous campaign</div>
           <h2>Agent decides whom to call next</h2>
-          <p>Every call decision shows the gap district, harvest window, side-selling risk, and expected tonnes. Calls run in parallel with staggered starts; each simulated call lasts 60–150 seconds and moves through ringing, greeting/respect, quantity, baskets clarification, day/gate, and close. Confirmation is never instant: it is written only after the close stage. Partial quantities trigger a gap search, declines trigger a risk intervention plus a replacement call, unreachable farmers are escalated and retried, callbacks are rescheduled, and conflicts go to a clarification task.</p>
+          <p>Every call decision shows the gap district, harvest window, side-selling risk, and expected tonnes. Calls run in parallel with staggered starts; each call runs 60–150 seconds and moves through ringing, greeting/respect, quantity, baskets clarification, day/gate, and close. Confirmation is never instant: it is written only after the close stage. Partial quantities trigger a gap search, declines trigger a risk intervention plus a replacement call, unreachable farmers are escalated and retried, callbacks are rescheduled, and conflicts go to a clarification task.</p>
         </div>
         <button className="button primary" onClick={onRunAgent} disabled={busy}>
           {campaignState === 'planning'
@@ -134,14 +134,14 @@ export default function AgentRunView({
       <div className="run-status card">
         <div className="run-status-head">
           <span>
-            <strong>{demoMode ? 'Deterministic demo seed' : 'Campaign progress'}</strong>
+            <strong>{seedMode ? 'Harvest calendar' : 'Campaign progress'}</strong>
             <span className="muted">
               {campaignState === 'planning'
-                ? 'Planning the sequence from the seed dataset…'
+                ? 'Planning the sequence from the harvest calendar…'
                 : campaignState === 'error'
                   ? 'Campaign error'
                   : progress.total > 0
-                    ? `${progress.done} of ${progress.total} feed events · ${percent}% · sim clock ${formatSimClock(simTime)} · ${acceleration}× accelerated`
+                    ? `${progress.done} of ${progress.total} feed events · ${percent}% · campaign clock ${formatSimClock(simTime)} · ${acceleration}× accelerated timeline`
                     : 'Waiting for the first run'}
             </span>
           </span>
@@ -153,7 +153,7 @@ export default function AgentRunView({
           <span style={{ width: `${campaignState === 'complete' ? 100 : percent}%` }} />
         </div>
         <div className="run-status-foot">
-          <span>Simulated clock {formatSimClock(simTime)} · {acceleration}× accelerated playback</span>
+          <span>Campaign clock {formatSimClock(simTime)} · {acceleration}× accelerated timeline</span>
           <span>Awaiting approval: {awaitingTonnes.toFixed(2)}t</span>
           <span>Risk/price retained: {retainedTonnes.toFixed(2)}t</span>
           <span>{events.length} feed events</span>

@@ -50,7 +50,7 @@ export default function SettingsView({
   return (
     <section className="stack">
       <div className="card">
-        <div className="card-head"><span>Plant settings</span><span className="pill">dummy plant</span></div>
+        <div className="card-head"><span>Plant settings</span><span className="pill">Plant profile</span></div>
         <p className="helper">These values drive the weekly verdict, haggle limits, gate planning, and reward ledger. Changes persist through the existing storage adapter.</p>
         <div className="settings-grid">
           <label className="field">
@@ -98,11 +98,14 @@ export default function SettingsView({
         <ul className="rule-list">
           <li>Farmer asks a price → agent counters toward the ₦{draft.targetPricePerTonne.toLocaleString()}/t target.</li>
           <li>Agent may agree only at or below the ₦{draft.maxHaggleCeilingPerTonne.toLocaleString()}/t ceiling.</li>
-          <li>If the ask stays above ceiling, no tonnes are counted and a price exception reaches the plant manager.</li>
+          <li>If the ask stays above ceiling, no tonnes are confirmed and a price exception reaches the plant manager.</li>
         </ul>
         <div className="metric-grid">
           <div className="metric"><strong>{Math.round(verdict.coverage * 100)}%</strong><span>coverage at these settings</span></div>
-          <div className="metric"><strong>{verdict.gapTonnes.toFixed(1)}t</strong><span>weekly gap</span></div>
+          <div className="metric">
+            <strong>{verdict.gapTonnes < 0 ? `+${Math.abs(verdict.gapTonnes).toFixed(1)}t` : `${verdict.gapTonnes.toFixed(1)}t`}</strong>
+            <span>{verdict.gapTonnes < 0 ? 'weekly surplus' : 'weekly gap'}</span>
+          </div>
         </div>
         <div className="card-foot">Gate slots will use {hours.length} hourly slots ({String(draft.gateStartHour).padStart(2, '0')}:00–{String(draft.gateEndHour).padStart(2, '0')}:00), maximum eight trucks each.</div>
       </div>

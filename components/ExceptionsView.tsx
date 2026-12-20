@@ -27,7 +27,7 @@ export default function ExceptionsView({
     <section className="stack">
       <div className="card">
         <div className="card-head"><span>Plant-manager exceptions</span><span className={`pill ${pending.length ? 'pill-alert' : 'pill-good'}`}>{pending.length} pending</span></div>
-        <p className="helper">Only human decisions that affect counted supply or field follow-up appear here. Approve or dismiss changes the row verdict immediately.</p>
+        <p className="helper">Only human decisions that affect confirmed supply or field follow-up appear here. Approve or dismiss changes the row verdict immediately.</p>
         {pending.length === 0 ? <p className="empty">No pending exceptions.</p> : (
           <ul className="exception-list">
             {pending.map((item) => (

@@ -80,7 +80,7 @@ export default function OperationsView({
             {interventions.slice(0, 12).map((item) => (
               <div className="risk-row" key={item.farmer.id}>
                 <div className="risk-main">
-                  <strong>{item.farmer.dummyName}</strong>
+                  <strong>{item.farmer.name}</strong>
                   <span>{item.farmer.district} · {item.farmer.clusterName}</span>
                   <span className="muted">{item.flags.length ? item.flags.join(' · ') : 'stable confirmation pattern'}</span>
                 </div>
@@ -95,7 +95,7 @@ export default function OperationsView({
         </article>
 
         <article className="card">
-          <div className="card-head"><span>Loyalty rewards</span><span className="muted">simulated issuance</span></div>
+          <div className="card-head"><span>Loyalty rewards</span><span className="muted">loyalty issuance</span></div>
           <ul className="reward-list">
             {rewards.map((receipt) => (
               <li key={receipt.id}>
@@ -108,7 +108,7 @@ export default function OperationsView({
               </li>
             ))}
           </ul>
-          <div className="card-foot">Receipt states are a local simulation. No wallet, bank, phone number, or real money is touched.</div>
+          <div className="card-foot">Receipt states are tracked locally. No wallet, bank, phone number, or real money is touched.</div>
         </article>
       </div>
     </section>

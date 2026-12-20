@@ -1,10 +1,13 @@
 import {
+  CURRENT_DATE,
   DISTRICT_DEMAND_SHARE,
   DISTRICTS,
   SLOT_CAPACITY_TRUCKS,
   TRUCK_CAPACITY_TONNES,
+  addIsoDays,
   farmers,
   riskScore,
+  rollHarvestDate,
 } from './data';
 import type {
   ExceptionTask,
@@ -13,7 +16,9 @@ import type {
   PlantSettings,
   RecordStatus,
   SheetFarmer,
+  SundayCallOutcome,
   SundayCallStatus,
+  SundayDialogueLine,
   SundayException,
   SupplyRecord,
   Truckload,
@@ -29,14 +34,14 @@ export const DEFAULT_SETTINGS: PlantSettings = {
   gateEndHour: 16,
 };
 
-export const DEMO_WEEK = { startDay: 1, endDay: 7 };
+export const CAMPAIGN_WEEK = { startDay: 1, endDay: 7 };
 export const SUNDAY_ACCELERATION = 12;
 export const AUTO_START_COVERAGE_THRESHOLD = 0.85;
 export const SATIABLE_COVERAGE_THRESHOLD = 0.95;
 export const BACKUP_HARVEST_WINDOW_START_DAY = 8;
 export const BACKUP_HARVEST_WINDOW_END_DAY = 14;
 export const AGENT_LANES = 4;
-const AGENT_NAMES = ['Agent Amara', 'Agent Sadiq', 'Agent Tunde', 'Agent Ngozi'];
+export const AGENT_NAMES = ['Agent Amara', 'Agent Sadiq', 'Agent Tunde', 'Agent Ngozi'];
 
 export function normalizeSettings(input: Partial<PlantSettings> | null | undefined): PlantSettings {
   const number = (value: unknown, fallback: number, min: number, max: number) =>
@@ -69,25 +74,50 @@ function roundTo(value: number, step: number) {
   return Math.round(value / step) * step;
 }
 
-export function maskPhone(phone: string) {
+export function maskPhone(phone: unknown) {
+  if (typeof phone !== 'string') return '••••';
   const digits = phone.replace(/\D/g, '');
-  if (digits.length < 7) return '•••• (dummy)';
-  return `${digits.slice(0, 4)} •••• ${digits.slice(-3)} (dummy)`;
+  if (digits.length < 7) return '••••';
+  return `${digits.slice(0, 4)} •••• ${digits.slice(-3)}`;
+}
+
+export function farmerSheetStatus(
+  farmer: SheetFarmer,
+  record: SupplyRecord | undefined,
+  currentDate = CURRENT_DATE,
+): string {
+  const harvestDate = typeof farmer?.harvestDate === 'string' ? farmer.harvestDate : '';
+  const past = harvestDate !== '' && harvestDate < currentDate;
+  if (record) {
+    if (past && (record.status === 'confirmed' || record.status === 'partial')) return 'supplied cycle complete';
+    return typeof record.status === 'string' && record.status ? record.status : 'needs_review';
+  }
+  if (past) return 'next cycle';
+  const effectiveDate = rollHarvestDate(farmer?.harvestDate, currentDate);
+  if (effectiveDate <= addIsoDays(currentDate, 7)) return 'queued';
+  return 'not due';
 }
 
 export function dueThisWeek(list: SheetFarmer[]) {
-  return list.filter((farmer) =>
-    farmer.harvestWindow.startDay >= DEMO_WEEK.startDay &&
-    farmer.harvestWindow.startDay <= DEMO_WEEK.endDay,
-  );
+  if (!Array.isArray(list)) return [];
+  return list.filter((farmer) => {
+    const startDay = Number(farmer?.harvestWindow?.startDay);
+    return Number.isFinite(startDay) && startDay >= CAMPAIGN_WEEK.startDay && startDay <= CAMPAIGN_WEEK.endDay;
+  });
 }
 
 function countedConfirmed(records: SupplyRecord[]) {
+  if (!Array.isArray(records)) return [];
   return records.filter(
     (record) =>
+      record != null &&
       (record.status === 'confirmed' || record.status === 'partial') &&
       record.countsTowardVerdict !== false,
   );
+}
+
+function safeTonnes(record: SupplyRecord) {
+  return typeof record?.tonnes === 'number' && Number.isFinite(record.tonnes) ? record.tonnes : 0;
 }
 
 export interface SettingsVerdict {
@@ -102,96 +132,229 @@ export interface SettingsVerdict {
 function verdictForCommitted(committed: number, settings: PlantSettings): SettingsVerdict {
   const needTonnes = Math.max(1, settings.plantNeedTonnesPerWeek);
   const committedTonnes = Number(committed.toFixed(2));
-  const coverage = Math.min(1, committedTonnes / needTonnes);
-  const gapTonnes = Math.max(0, Number((needTonnes - committedTonnes).toFixed(2)));
+  // Keep actual coverage (bar widths cap at 100%) and a signed gap: positive = deficit, negative = surplus.
+  const coverage = committedTonnes / needTonnes;
+  const gapTonnes = Number((needTonnes - committedTonnes).toFixed(2));
   const verdict = coverage >= 0.98 ? 'Supply secured' : coverage >= 0.9 ? 'Nearly there' : coverage >= 0.75 ? 'At risk' : 'Not enough';
   return { needTonnes, committedTonnes, coverage, gapTonnes, verdict, autoTrigger: coverage < AUTO_START_COVERAGE_THRESHOLD };
 }
 
 export function settingsVerdict(records: SupplyRecord[], settings: PlantSettings): SettingsVerdict {
-  return verdictForCommitted(countedConfirmed(records).reduce((sum, record) => sum + record.tonnes, 0), settings);
+  return verdictForCommitted(countedConfirmed(records).reduce((sum, record) => sum + safeTonnes(record), 0), settings);
 }
 
-export function settingsDistrictRows(records: SupplyRecord[], settings: PlantSettings) {
+export interface SettingsDistrictRow {
+  district: string;
+  demand: number;
+  committed: number;
+  fill: number;
+  // Signed gap = demand - committed. Positive is a deficit; negative is a surplus.
+  gap: number;
+}
+
+export function settingsDistrictRows(records: SupplyRecord[], settings: PlantSettings): SettingsDistrictRow[] {
   const confirmed = countedConfirmed(records);
   return DISTRICTS.map((district) => {
     const demand = settings.plantNeedTonnesPerWeek * DISTRICT_DEMAND_SHARE[district.name];
-    const committed = confirmed.filter((record) => record.district === district.name).reduce((sum, record) => sum + record.tonnes, 0);
+    const committed = confirmed
+      .filter((record) => record.district === district.name)
+      .reduce((sum, record) => sum + safeTonnes(record), 0);
     return {
       district: district.name,
       demand,
       committed,
-      fill: Math.min(1, demand > 0 ? committed / demand : 0),
-      gap: Math.max(0, demand - committed),
+      fill: demand > 0 ? committed / demand : 0,
+      gap: demand - committed,
     };
-  }).sort((a, b) => b.gap - a.gap);
+  }).sort((a, b) => b.gap - a.gap || a.district.localeCompare(b.district));
 }
 
-const LOCAL_LINES: Record<Language, Record<string, string>> = {
-  Yoruba: {
-    greeting: 'E káàsàn, e kú iṣẹ́. Mo ń pè láti ilé-iṣẹ́ tomato.',
-    quantity: 'Mo ní bàtà tomato méjìdínlógún, ọ̀kọ̀kan jẹ́ kílógìramù méjìdínlógún.',
-    haggle: 'Nígbà tó ṣe é, èlòwó tonne kan jẹ́ náìrá àádọ́ta ẹgbẹ̀rún.',
-    counter: 'A lè san náìrá ẹgbẹ̀rún oógún àádọ́ta fún tonne kan.',
-    settle: 'O dára, a gbà.',
-    dayGate: 'Ngbojú D+1, àsìkò gate owó ó dára.',
-    close: 'E ṣéun, kí ọlọ́run dá àṣẹ yín.',
-  },
-  Hausa: {
-    greeting: 'Sannu, barka da aiki. Ina kira daga masana\'antar tomato.',
-    quantity: 'Ina da kwando goma sha takwas, kowanne kilogiram goma sha takwas.',
-    haggle: 'Ina son Naira dubu hamsin da daya a ton daya.',
-    counter: 'Zamu iya biyan Naira dubi daya da hamsin a ton daya.',
-    settle: 'To, na yarda.',
-    dayGate: 'Za ni ranar D+1, lokacin gate ya dace.',
-    close: 'Na gode, Allah ya sauke wahala.',
-  },
-  Igbo: {
-    greeting: 'Ndewo, daalu maka ọrụ gị. A na m akpọ site n\'ụlọ ọrụ tomato.',
-    quantity: 'Enwere m nkata iri na asatọ, nke ọ bụla kilogram iri na asatọ.',
-    haggle: 'Achọrọ m Naira puku iri ise na otu n\'tonne ọ bụla.',
-    counter: 'Anyị nwere ike ịkwụ Naira puku otu narị na iri ise kwa tonne.',
-    settle: 'Ọ dị mma, ekwere m.',
-    dayGate: 'M ga-abịa na D+1, oge gate dị mma.',
-    close: 'Daalu, Chineke gọzie gị.',
-  },
-  Pidgin: {
-    greeting: 'Good morning sir, sorry for disturbance. I dey call from tomato factory.',
-    quantity: 'I get eighteen basket, one basket dey weigh eighteen kilo.',
-    haggle: 'I wan collect fifty-one thousand naira for one tonne.',
-    counter: 'We fit pay one hundred and fifty thousand naira for one tonne.',
-    settle: 'Okay, I agree.',
-    dayGate: 'I go come D+1, gate time dey okay.',
-    close: 'Thank you sir, God bless you.',
-  },
+const GREETING_LINES: Record<Language, string> = {
+  Yoruba: 'E káàsàn, e kú iṣẹ́. Mo ń pè láti ilé-iṣẹ́ tomato.',
+  Hausa: 'Sannu, barka da aiki. Ina kira daga masana\'antar tomato.',
+  Igbo: 'Ndewo, daalu maka ọrụ gị. A na m akpọ site n\'ụlọ ọrụ tomato.',
+  Pidgin: 'Good morning sir, sorry for disturbance. I dey call from tomato factory.',
 };
 
-const ENGLISH_LINES: Record<string, string> = {
-  greeting: 'Good afternoon; greetings on your work. I am calling from the tomato plant.',
-  quantity: 'I have 18 baskets and each basket weighs 18kg.',
-  haggle: 'Please, I need ₦51,000 per tonne.',
-  counter: 'We can pay ₦150,000 per tonne.',
-  settle: 'Okay, I agree.',
-  dayGate: 'I will come on D+1; the gate time works.',
-  close: 'Thank you; may God reward your work.',
+const CLOSE_LINES: Record<Language, string> = {
+  Yoruba: 'E ṣéun, kí ọlọ́run dá àṣẹ yín.',
+  Hausa: 'Na gode, Allah ya sauke wahala.',
+  Igbo: 'Daalu, Chineke gọzie gị.',
+  Pidgin: 'Thank you sir, God bless you.',
 };
 
-function dialogue(
-  callId: string,
-  language: Language,
-  key: keyof typeof ENGLISH_LINES,
-  speaker: 'agent' | 'farmer',
-  atSim: number,
-  haggleRound?: number,
-) {
+function money(value: number | null | undefined) {
+  return value == null ? null : `₦${value.toLocaleString('en-NG')}`;
+}
+
+function quantityLines(call: OrchestratedCall) {
+  const { baskets, basketKg, tonnes } = call.extraction;
+  if (baskets == null || basketKg == null || tonnes == null) {
+    const local: Record<Language, string> = {
+      Yoruba: 'Mi ò tíì lè jẹ́rìí iye tomato náà.',
+      Hausa: 'Ban iya tabbatar da yawan tomato ba tukuna.',
+      Igbo: 'Enweghị m ike ikwenye oke tomato ugbu a.',
+      Pidgin: 'I never fit confirm the tomato quantity yet.',
+    };
+    return { local: local[call.language], english: 'I cannot confirm the tomato quantity yet.' };
+  }
+  const tonnesText = tonnes.toFixed(2);
+  const local: Record<Language, string> = {
+    Yoruba: `Mo ní bàtà tomato ${baskets}, ọ̀kọ̀kan jẹ́ ${basketKg}kg. Gbogbo rẹ̀ jẹ́ ${tonnesText}t.`,
+    Hausa: `Ina da kwandon tomato ${baskets}, kowanne ${basketKg}kg ne. Jimilla ${tonnesText}t ne.`,
+    Igbo: `Enwere m nkata tomato ${baskets}, nke ọ bụla bụ ${basketKg}kg. Ngụkọta ya bụ ${tonnesText}t.`,
+    Pidgin: `I get ${baskets} basket of tomato, one basket na ${basketKg}kg. Total na ${tonnesText}t.`,
+  };
   return {
-    id: `${callId}-${key}-${speaker}`,
+    local: local[call.language],
+    english: `I have ${baskets} baskets of tomato and each basket weighs ${basketKg}kg. That is ${tonnesText}t in total.`,
+  };
+}
+
+function priceLines(call: OrchestratedCall, kind: 'asked' | 'counter' | 'agreed') {
+  const value = kind === 'asked'
+    ? call.extraction.priceAskedPerTonne
+    : kind === 'counter'
+      ? call.extraction.priceCounterPerTonne
+      : call.extraction.priceAgreedPerTonne;
+  const amount = money(value);
+  if (!amount) {
+    const local: Record<Language, string> = {
+      Yoruba: 'A ò tíì fọwọ́ sí owó náà.',
+      Hausa: 'Ba mu cimma matsaya kan farashin ba tukuna.',
+      Igbo: 'Anyị ekwenyebeghị ọnụ ahịa ahụ.',
+      Pidgin: 'We never agree price yet.',
+    };
+    return { local: local[call.language], english: 'We have not agreed a price yet.' };
+  }
+  if (kind === 'asked') {
+    const local: Record<Language, string> = {
+      Yoruba: `Jọ̀wọ́, mo fẹ́ ${amount} fún tonne kan.`,
+      Hausa: `Don Allah, ina son ${amount} a kowace ton.`,
+      Igbo: `Biko, achọrọ m ${amount} kwa tonne.`,
+      Pidgin: `Abeg, na ${amount} per tonne I want collect.`,
+    };
+    return { local: local[call.language], english: `Please, I need ${amount} per tonne.` };
+  }
+  if (kind === 'counter') {
+    const local: Record<Language, string> = {
+      Yoruba: `A lè san ${amount} fún tonne kan.`,
+      Hausa: `Za mu iya biyan ${amount} a kowace ton.`,
+      Igbo: `Anyị nwere ike ịkwụ ${amount} kwa tonne.`,
+      Pidgin: `We fit pay ${amount} per tonne.`,
+    };
+    return { local: local[call.language], english: `We can pay ${amount} per tonne.` };
+  }
+  const local: Record<Language, string> = {
+    Yoruba: `Ó dára, mo gbà ${amount} fún tonne kan.`,
+    Hausa: `To, na yarda da ${amount} a kowace ton.`,
+    Igbo: `Ọ dị mma, ekwere m ${amount} kwa tonne.`,
+    Pidgin: `Okay, I agree ${amount} per tonne.`,
+  };
+  return { local: local[call.language], english: `Okay, I agree at ${amount} per tonne.` };
+}
+
+function refusalLines(call: OrchestratedCall) {
+  const amount = money(call.extraction.priceAskedPerTonne);
+  const local: Record<Language, string> = {
+    Yoruba: amount ? `Mi ò lè gbà lábẹ́ ${amount} fún tonne kan.` : 'Mi ò lè gbà owó yẹn.',
+    Hausa: amount ? `Ba zan iya yarda ƙasa da ${amount} a kowace ton ba.` : 'Ba zan iya yarda da wannan farashin ba.',
+    Igbo: amount ? `Enweghị m ike ikweta n\'okpuru ${amount} kwa tonne.` : 'Enweghị m ike ikweta ọnụ ahịa ahụ.',
+    Pidgin: amount ? `I no fit agree below ${amount} per tonne.` : 'I no fit agree that price.',
+  };
+  return {
+    local: local[call.language],
+    english: amount ? `I cannot agree below ${amount} per tonne.` : 'I cannot agree to that price.',
+  };
+}
+
+function dayGateLines(call: OrchestratedCall) {
+  const { harvestDay, gateSlotHour } = call.extraction;
+  if (harvestDay == null) {
+    const local: Record<Language, string> = {
+      Yoruba: 'A ò tíì yan ọjọ́ ìkórè tàbí àsìkò gate.',
+      Hausa: 'Ba mu zaɓi ranar girbi ko lokacin gate ba tukuna.',
+      Igbo: 'Anyị ahọpụtabeghị ụbọchị owuwe ihe ubi ma ọ bụ oge gate.',
+      Pidgin: 'We never choose harvest day or gate time yet.',
+    };
+    return { local: local[call.language], english: 'We have not assigned a harvest day or gate slot yet.' };
+  }
+  const gate = gateSlotHour == null ? null : `${String(gateSlotHour).padStart(2, '0')}:00`;
+  const local: Record<Language, string> = {
+    Yoruba: gate ? `Ọjọ́ ìkórè ni D+${harvestDay}, àsìkò gate ni ${gate}.` : `Ọjọ́ ìkórè ni D+${harvestDay}; a ò tíì yan àsìkò gate.`,
+    Hausa: gate ? `Ranar girbi D+${harvestDay} ce, lokacin gate ${gate} ne.` : `Ranar girbi D+${harvestDay} ce; ba mu zaɓi lokacin gate ba tukuna.`,
+    Igbo: gate ? `Ụbọchị owuwe ihe ubi bụ D+${harvestDay}, oge gate bụ ${gate}.` : `Ụbọchị owuwe ihe ubi bụ D+${harvestDay}; anyị ahọpụtabeghị oge gate.`,
+    Pidgin: gate ? `Harvest day na D+${harvestDay}, gate time na ${gate}.` : `Harvest day na D+${harvestDay}; we never choose gate time yet.`,
+  };
+  return {
+    local: local[call.language],
+    english: gate
+      ? `Harvest day is D+${harvestDay} and the gate slot is ${gate}.`
+      : `Harvest day is D+${harvestDay}; no gate slot has been assigned yet.`,
+  };
+}
+
+/**
+ * Single source of truth for Peep dialogue. Every numeric line is generated
+ * from the selected call's extraction, so transcript, translation, audio text
+ * and extraction chips cannot drift apart.
+ */
+export function buildPeepTranscript(call: OrchestratedCall): SundayDialogueLine[] {
+  const stageAt = (index: number, fraction: number) => {
+    const atSim = call.stages?.[index]?.atSim;
+    return Number.isFinite(atSim) ? atSim : Number((call.startedAtSim + call.durationSim * fraction).toFixed(1));
+  };
+  const line = (
+    key: string,
+    speaker: 'agent' | 'farmer',
+    atSim: number,
+    text: { local: string; english: string },
+    haggleRound?: number,
+  ): SundayDialogueLine => ({
+    id: `${call.id}-${key}-${speaker}`,
     speaker,
     atSim: Number(atSim.toFixed(1)),
-    local: LOCAL_LINES[language][key],
-    english: ENGLISH_LINES[key],
+    local: text.local,
+    english: text.english,
     haggleRound,
-  };
+  });
+  const greeting = line('greeting', 'agent', stageAt(1, 0.07), {
+    local: GREETING_LINES[call.language],
+    english: 'Good afternoon; greetings on your work. I am calling from the tomato plant.',
+  });
+  const close = line('close', 'agent', stageAt(5, 0.87), {
+    local: CLOSE_LINES[call.language],
+    english: 'Thank you; may God reward your work.',
+  });
+  if (call.outcome.status === 'unreachable') {
+    const local: Record<Language, string> = {
+      Yoruba: 'Kò sí ìdáhùn; a máa tún pè.',
+      Hausa: 'Ba a amsa ba; za mu sake kira.',
+      Igbo: 'Ọ dịghị nzaghachi; anyị ga-akpọ ọzọ.',
+      Pidgin: 'Nobody answer; we go call again.',
+    };
+    return [
+      greeting,
+      line('no-answer', 'agent', stageAt(2, 0.2), {
+        local: local[call.language],
+        english: 'No answer; we will call again.',
+      }),
+      close,
+    ];
+  }
+  const quantity = quantityLines(call);
+  const asked = priceLines(call, 'asked');
+  const counter = priceLines(call, 'counter');
+  const settle = call.extraction.priceAgreedPerTonne == null ? refusalLines(call) : priceLines(call, 'agreed');
+  return [
+    greeting,
+    line('quantity', 'farmer', stageAt(2, 0.2), quantity),
+    line('haggle', 'farmer', stageAt(3, 0.4), asked, 1),
+    line('counter', 'agent', stageAt(3, 0.4) + call.durationSim * 0.1, counter, 2),
+    line('settle', 'farmer', stageAt(3, 0.4) + call.durationSim * 0.18, settle, 3),
+    line('dayGate', 'agent', stageAt(4, 0.68), dayGateLines(call)),
+    close,
+  ];
 }
 
 function stageDefs(startedAtSim: number, durationSim: number) {
@@ -220,12 +383,14 @@ function exceptionForCall(call: OrchestratedCall, farmer: SheetFarmer, settings:
     id: `EX-${call.id}`,
     type,
     farmerId: farmer.id,
-    farmerName: farmer.dummyName,
+    farmerName: farmer.name,
     district: farmer.district,
     clusterName: farmer.clusterName,
     issue: '',
     detail: call.outcome.detail,
-    tonnesAtStake: Number(call.outcome.tonnes.toFixed(2)) || farmer.expectedYieldTonnes,
+    tonnesAtStake: type === 'conflict'
+      ? Math.min(farmer.expectedYieldTonnes, call.extraction.tonnes ?? farmer.expectedYieldTonnes)
+      : Number(call.outcome.tonnes.toFixed(2)) || farmer.expectedYieldTonnes,
     recommendation: '',
     rewardAmount: type === 'price-reward' || type === 'side-selling' ? settings.loyaltyRewardNaira : undefined,
     harvestDay: farmer.harvestWindow.startDay,
@@ -236,7 +401,8 @@ function exceptionForCall(call: OrchestratedCall, farmer: SheetFarmer, settings:
     base.issue = `Price above ceiling: farmer asked ₦${(call.outcome.priceAskedPerTonne ?? 0).toLocaleString()}/t, ceiling is ₦${settings.maxHaggleCeilingPerTonne.toLocaleString()}/t`;
     base.recommendation = 'Approve the higher price if the plant can absorb it, or dismiss and leave the tonnes excluded.';
   } else if (type === 'conflict') {
-    base.issue = `Conflicting quantity: sheet expected ${farmer.expectedYieldTonnes.toFixed(2)}t versus call read-back ${(call.outcome.tonnes || farmer.expectedYieldTonnes).toFixed(2)}t`;
+    const readBack = call.extraction.tonnes ?? Number((farmer.expectedYieldTonnes * 0.85).toFixed(2));
+    base.issue = `Conflicting quantity: sheet expected ${farmer.expectedYieldTonnes.toFixed(2)}t versus call read-back ${readBack.toFixed(2)}t`;
     base.recommendation = 'Approve the conservative read-back or dismiss until the aggregator reweighs.';
   } else if (type === 'side-selling') {
     base.issue = 'Side-selling: farmer says another buyer offered a higher price';
@@ -245,8 +411,8 @@ function exceptionForCall(call: OrchestratedCall, farmer: SheetFarmer, settings:
     base.issue = 'Transport support needed before the confirmed quantity can reach the gate';
     base.recommendation = 'Approve transport support and count the load, or dismiss and exclude it.';
   } else {
-    base.issue = 'Unreachable after the simulated dial attempts';
-    base.recommendation = 'Approve aggregator follow-up, or dismiss and leave no supply counted.';
+    base.issue = 'Unreachable after the dial attempts';
+    base.recommendation = 'Approve aggregator follow-up, or dismiss and leave no supply confirmed.';
   }
   return { ...base, status: 'pending' };
 }
@@ -295,14 +461,6 @@ function buildCall(
   const outcomeStatus = OUTCOME_PATTERN[index % OUTCOME_PATTERN.length];
   const target = roundTo(settings.targetPricePerTonne, 500);
   const ceiling = Math.max(target, roundTo(settings.maxHaggleCeilingPerTonne, 500));
-  const asked = roundTo(target * (1.05 + random() * 0.25), 500);
-  const withinCeiling = asked <= ceiling;
-  const agreeable = outcomeStatus === 'confirmed' || outcomeStatus === 'partial' ||
-    (outcomeStatus === 'escalated' && index % 10 === 9);
-  const agreed = withinCeiling && agreeable ? roundTo((asked + target) / 2, 500) : null;
-  const tonnes =
-    outcomeStatus === 'confirmed' ? farmer.expectedYieldTonnes :
-    outcomeStatus === 'partial' ? Number((farmer.expectedYieldTonnes * (0.45 + random() * 0.35)).toFixed(2)) : 0;
   const exceptionType: ExceptionTask['type'] | undefined =
     outcomeStatus === 'escalated'
       ? (index % 10 === 9 ? 'transport' : 'price-reward')
@@ -313,58 +471,27 @@ function buildCall(
           : outcomeStatus === 'unreachable'
             ? 'unreachable'
             : undefined;
+  const agreeable = outcomeStatus === 'confirmed' || outcomeStatus === 'partial' || exceptionType === 'transport';
+  // Price logic must agree with outcome: confirmed/partial/transport settle at or below ceiling;
+  // a price exception is only raised when the ask is genuinely above ceiling.
+  const asked = exceptionType === 'price-reward'
+    ? roundTo(ceiling + 5_000 + random() * 15_000, 500)
+    : agreeable
+      ? Math.min(ceiling, roundTo(target * (1.03 + random() * Math.max(0.01, ceiling / target - 1.03)), 500))
+      : roundTo(target * (1.05 + random() * 0.25), 500);
+  const agreed = agreeable ? Math.min(ceiling, Math.max(target, roundTo((asked + target) / 2, 500))) : null;
+  const conflictReadBackTonnes = Number((farmer.expectedYieldTonnes * (index % 2 === 0 ? 0.82 : 1.18)).toFixed(2));
+  const tonnes =
+    outcomeStatus === 'confirmed' ? farmer.expectedYieldTonnes :
+    outcomeStatus === 'partial' ? Number((farmer.expectedYieldTonnes * (0.45 + random() * 0.35)).toFixed(2)) : 0;
+  const extractionTonnes = tonnes > 0 ? tonnes : outcomeStatus === 'conflict' ? conflictReadBackTonnes : null;
   const gateHours = Math.max(1, settings.gateEndHour - settings.gateStartHour);
   const gateSlotHour = settings.gateStartHour + (index % Math.min(gateHours, 8));
   const stages = stageDefs(startedAtSim, durationSim);
   const callId = `CALL-${String(index + 1).padStart(3, '0')}`;
-  const baseTranscript = [
-    dialogue(callId, farmer.language, 'greeting', 'agent', stages[1].atSim),
-    dialogue(callId, farmer.language, 'quantity', 'farmer', stages[2].atSim),
-    dialogue(callId, farmer.language, 'haggle', 'farmer', stages[3].atSim, 1),
-    dialogue(callId, farmer.language, 'counter', 'agent', stages[3].atSim + durationSim * 0.1, 2),
-    dialogue(callId, farmer.language, 'settle', 'farmer', stages[3].atSim + durationSim * 0.18, 3),
-    dialogue(callId, farmer.language, 'dayGate', 'agent', stages[4].atSim),
-    dialogue(callId, farmer.language, 'close', 'agent', stages[5].atSim),
-  ];
-  const transcript = baseTranscript.map((line, lineIndex) => {
-    if (lineIndex === 2) {
-      return {
-        ...line,
-        local: `${line.local} ₦${asked.toLocaleString()}.`,
-        english: `Please, I need ₦${asked.toLocaleString()} per tonne.`,
-      };
-    }
-    if (lineIndex === 3) {
-      return {
-        ...line,
-        local: `${line.local} ₦${target.toLocaleString()}.`,
-        english: `We can pay ₦${target.toLocaleString()} per tonne.`,
-      };
-    }
-    if (lineIndex === 4) {
-      return agreed
-        ? {
-            ...line,
-            local: `${line.local} ₦${agreed.toLocaleString()}.`,
-            english: `Okay, I agree at ₦${agreed.toLocaleString()} per tonne.`,
-          }
-        : {
-            ...line,
-            local: farmer.language === 'Yoruba'
-              ? 'Mo kọ̀wọ́; e kò tó.'
-              : farmer.language === 'Hausa'
-                ? 'Ba za a yarda ba, ba ya ishe.'
-                : farmer.language === 'Igbo'
-                  ? 'Ekweghị m; ọ dịghị ezu.'
-                  : 'I no go agree, e no reach.',
-            english: `I cannot agree below ₦${asked.toLocaleString()} per tonne.`,
-          };
-    }
-    return line;
-  });
-  const baskets = tonnes > 0 ? Math.round((tonnes * 1000) / farmer.basketKg) : null;
+  const baskets = extractionTonnes ? Math.round((extractionTonnes * 1000) / farmer.basketKg) : null;
   const isGapFill = options.purpose === 'gap fill';
-  const pullForwardDay = options.pullForwardDay ?? DEMO_WEEK.endDay;
+  const pullForwardDay = options.pullForwardDay ?? CAMPAIGN_WEEK.endDay;
   const harvestDay = isGapFill ? pullForwardDay : farmer.harvestWindow.startDay;
   const gapFillNote = isGapFill
     ? (outcomeStatus === 'confirmed' || outcomeStatus === 'partial'
@@ -374,7 +501,7 @@ function buildCall(
   const call: OrchestratedCall = {
     id: callId,
     farmerId: farmer.id,
-    farmerName: farmer.dummyName,
+    farmerName: farmer.name,
     language: farmer.language,
     district: farmer.district,
     clusterName: farmer.clusterName,
@@ -384,12 +511,12 @@ function buildCall(
     startedAtSim,
     durationSim,
     stages,
-    transcript,
+    transcript: [],
     extraction: {
       baskets,
       basketKg: baskets ? farmer.basketKg : null,
-      tonnes: tonnes > 0 ? tonnes : null,
-      harvestDay: tonnes > 0 ? harvestDay : null,
+      tonnes: extractionTonnes,
+      harvestDay: extractionTonnes ? harvestDay : null,
       gateSlotHour: tonnes > 0 ? gateSlotHour : null,
       priceAskedPerTonne: asked,
       priceCounterPerTonne: target,
@@ -406,14 +533,15 @@ function buildCall(
       detail:
         outcomeStatus === 'confirmed' ? `Farmer confirmed ${tonnes.toFixed(2)}t at ₦${agreed?.toLocaleString()}/t.${gapFillNote}` :
         outcomeStatus === 'partial' ? `Farmer confirmed only ${tonnes.toFixed(2)}t of ${farmer.expectedYieldTonnes.toFixed(2)}t expected.${gapFillNote}` :
-        outcomeStatus === 'escalated' ? (exceptionType === 'transport' ? `Quantity agreed, but transport support is needed.${gapFillNote}` : `Farmer asked above the ₦${ceiling.toLocaleString()}/t ceiling; escalated without counting supply.${gapFillNote}`) :
-        outcomeStatus === 'unreachable' ? `No answer after simulated attempts; no quantity guessed.${gapFillNote}` :
-        outcomeStatus === 'declined' ? `Farmer declined because a side-seller offered more; no tonnes counted.${gapFillNote}` :
-        outcomeStatus === 'callback' ? `Farmer requested a callback; no quantity counted yet.${gapFillNote}` :
-        `Conflicting quantity read-back; excluded until a human approves.${gapFillNote}`,
+        outcomeStatus === 'escalated' ? (exceptionType === 'transport' ? `Quantity agreed, but transport support is needed.${gapFillNote}` : `Farmer asked above the ₦${ceiling.toLocaleString()}/t ceiling; escalated without confirming supply.${gapFillNote}`) :
+        outcomeStatus === 'unreachable' ? `No answer after the dial attempts; no quantity guessed.${gapFillNote}` :
+        outcomeStatus === 'declined' ? `Farmer declined because a side-seller offered more; no tonnes confirmed.${gapFillNote}` :
+        outcomeStatus === 'callback' ? `Farmer requested a callback; no quantity confirmed yet.${gapFillNote}` :
+        `Conflicting quantity read-back: sheet ${farmer.expectedYieldTonnes.toFixed(2)}t versus call ${conflictReadBackTonnes.toFixed(2)}t; excluded until a human approves.${gapFillNote}`,
       exceptionType,
     },
   };
+  call.transcript = buildPeepTranscript(call);
   const exception = exceptionForCall(call, farmer, settings);
   if (exception) call.exception = exception;
   return { call, exception };
@@ -459,7 +587,7 @@ function countedCallTonnes(calls: OrchestratedCall[]) {
 }
 
 function projectedCommittedTonnes(records: SupplyRecord[], calls: OrchestratedCall[]) {
-  return countedConfirmed(records).reduce((sum, record) => sum + record.tonnes, 0) + countedCallTonnes(calls);
+  return countedConfirmed(records).reduce((sum, record) => sum + safeTonnes(record), 0) + countedCallTonnes(calls);
 }
 
 export function planCampaign(
@@ -503,7 +631,7 @@ export function planCampaign(
       const { call, exception } = buildCall(farmer, settings, state, {
         purpose: 'gap fill',
         minStartAtSim: backupWaveStart,
-        pullForwardDay: DEMO_WEEK.endDay,
+        pullForwardDay: CAMPAIGN_WEEK.endDay,
       });
       calls.push(call);
       backupCalls.push(call);
@@ -525,11 +653,22 @@ export function planCampaign(
 }
 
 export function callStatusAt(call: OrchestratedCall, simTime: number): SundayCallStatus {
-  if (simTime < call.startedAtSim) return 'queued';
-  if (simTime < call.stages[1].atSim) return 'ringing';
-  if (simTime < call.stages[3].atSim) return 'in conversation';
-  if (simTime < call.outcome.recordedAtSim) return 'haggling';
-  return call.outcome.status;
+  const startedAtSim = Number.isFinite(call?.startedAtSim) ? call.startedAtSim : 0;
+  const durationSim = Number.isFinite(call?.durationSim) && call.durationSim > 0 ? call.durationSim : 120;
+  const stages = Array.isArray(call?.stages) ? call.stages : [];
+  const greetingAt = Number.isFinite(stages[1]?.atSim) ? stages[1].atSim : startedAtSim;
+  const haggleAt = Number.isFinite(stages[3]?.atSim) ? stages[3].atSim : startedAtSim + durationSim * 0.4;
+  const recordedAtSim = Number.isFinite(call?.outcome?.recordedAtSim)
+    ? call.outcome.recordedAtSim
+    : startedAtSim + durationSim;
+  const safeSim = Number.isFinite(simTime) ? simTime : 0;
+  if (safeSim < startedAtSim) return 'queued';
+  if (safeSim < greetingAt) return 'ringing';
+  if (safeSim < haggleAt) return 'in conversation';
+  if (safeSim < recordedAtSim) return 'haggling';
+  const outcomeStatus = call?.outcome?.status;
+  const closedStatuses: SundayCallOutcome['status'][] = ['confirmed', 'partial', 'declined', 'unreachable', 'callback', 'conflict', 'escalated'];
+  return outcomeStatus && closedStatuses.includes(outcomeStatus) ? outcomeStatus : 'callback';
 }
 
 export function callOutcomeRecord(
@@ -538,19 +677,22 @@ export function callOutcomeRecord(
   createdAt: number,
 ): SupplyRecord {
   const status: RecordStatus = call.outcome.status;
-  const harvestDay = call.extraction.harvestDay ?? farmer.harvestWindow.startDay;
-  const windowLabel = call.purpose === 'gap fill' && call.extraction.harvestDay != null
-    ? `D+${harvestDay} pull-forward (was D+${farmer.harvestWindow.startDay} to D+${farmer.harvestWindow.endDay})`
-    : `D+${farmer.harvestWindow.startDay} to D+${farmer.harvestWindow.endDay}`;
+  const startDay = Number.isFinite(farmer?.harvestWindow?.startDay) ? farmer.harvestWindow.startDay : 1;
+  const endDay = Number.isFinite(farmer?.harvestWindow?.endDay) ? farmer.harvestWindow.endDay : startDay;
+  const extraction = call.extraction ?? ({} as OrchestratedCall['extraction']);
+  const harvestDay = Number.isFinite(extraction.harvestDay) ? extraction.harvestDay! : startDay;
+  const windowLabel = call.purpose === 'gap fill' && extraction.harvestDay != null
+    ? `D+${harvestDay} pull-forward (was D+${startDay} to D+${endDay})`
+    : `D+${startDay} to D+${endDay}`;
   return {
     id: `SR-${call.id}`,
     farmerId: farmer.id,
-    farmerName: farmer.dummyName,
+    farmerName: farmer.name,
     clusterId: farmer.clusterId,
     clusterName: farmer.clusterName,
     district: farmer.district,
     crop: farmer.crop,
-    tonnes: call.outcome.tonnes,
+    tonnes: Number.isFinite(call.outcome.tonnes) ? Math.max(0, call.outcome.tonnes) : 0,
     harvestDay,
     windowLabel,
     language: farmer.language,
@@ -558,29 +700,37 @@ export function callOutcomeRecord(
     status,
     source: 'agent',
     extractionMode: 'deterministic',
-    notes: [call.outcome.detail],
+    notes: [typeof call.outcome.detail === 'string' ? call.outcome.detail : 'Call closed.'],
     countsTowardVerdict: status === 'confirmed' || status === 'partial',
-    expectedBaskets: call.extraction.baskets ?? undefined,
-    basketKg: call.extraction.basketKg ?? undefined,
-    harvestDate: farmer.harvestDate,
-    gateSlotHour: call.extraction.gateSlotHour ?? undefined,
+    expectedBaskets: extraction.baskets ?? undefined,
+    basketKg: extraction.basketKg ?? undefined,
+    harvestDate: typeof farmer.harvestDate === 'string' && farmer.harvestDate ? farmer.harvestDate : rollHarvestDate(undefined),
+    gateSlotHour: extraction.gateSlotHour ?? undefined,
     priceAskedPerTonne: call.outcome.priceAskedPerTonne ?? undefined,
     priceCounterPerTonne: call.outcome.priceCounterPerTonne ?? undefined,
     priceAgreedPerTonne: call.outcome.priceAgreedPerTonne ?? undefined,
-    haggleRounds: call.extraction.haggleRounds,
+    haggleRounds: extraction.haggleRounds,
     createdAt,
   };
 }
 
-export function initialSundayRecords(): SupplyRecord[] {
-  return dueThisWeek(farmers).slice(0, 8).map((farmer, index) => {
+export function rotateFarmersToNextWeek(source: SheetFarmer[]): SheetFarmer[] {
+  const shiftDay = (day: number) => ((day - 1 - 7) % 365 + 365) % 365 + 1;
+  return source.map((farmer) => ({
+    ...farmer,
+    harvestWindow: { startDay: shiftDay(farmer.harvestWindow.startDay), endDay: shiftDay(farmer.harvestWindow.endDay) },
+  }));
+}
+
+export function initialSundayRecords(source: SheetFarmer[] = farmers): SupplyRecord[] {
+  return dueThisWeek(source).slice(0, 8).map((farmer, index) => {
     const status: RecordStatus =
       index < 4 ? 'confirmed' : index === 4 ? 'conflict' : index === 5 ? 'needs_review' : index === 6 ? 'confirmed' : 'rejected';
-    const tonnes = status === 'confirmed' ? farmer.expectedYieldTonnes : status === 'conflict' ? farmer.expectedYieldTonnes : 0;
+    const tonnes = status === 'confirmed' ? farmer.expectedYieldTonnes : status === 'conflict' ? Number((farmer.expectedYieldTonnes * 0.85).toFixed(2)) : 0;
     return {
       id: `SR-SEED-${String(index + 1).padStart(3, '0')}`,
       farmerId: farmer.id,
-      farmerName: farmer.dummyName,
+      farmerName: farmer.name,
       clusterId: farmer.clusterId,
       clusterName: farmer.clusterName,
       district: farmer.district,
@@ -593,7 +743,7 @@ export function initialSundayRecords(): SupplyRecord[] {
       status,
       source: 'seed',
       extractionMode: 'deterministic',
-      notes: ['Dummy seed row: deterministic demo-week slice.'],
+      notes: ['Seed row: scheduled harvest cycle.'],
       countsTowardVerdict: status === 'confirmed',
       expectedBaskets: status === 'confirmed' ? farmer.expectedBaskets : undefined,
       basketKg: status === 'confirmed' ? farmer.basketKg : undefined,
@@ -605,8 +755,9 @@ export function initialSundayRecords(): SupplyRecord[] {
 
 export function buildOperations(records: SupplyRecord[], settings: PlantSettings): Truckload[] {
   const confirmed = countedConfirmed(records)
+    .filter((record) => safeTonnes(record) > 0)
     .slice()
-    .sort((a, b) => a.harvestDay - b.harvestDay || a.district.localeCompare(b.district));
+    .sort((a, b) => (Number(a.harvestDay) || 0) - (Number(b.harvestDay) || 0) || String(a.district ?? '').localeCompare(String(b.district ?? '')));
   const byDay = new Map<number, SupplyRecord[]>();
   confirmed.forEach((record) => {
     const list = byDay.get(record.harvestDay) ?? [];
@@ -646,8 +797,9 @@ export function buildOperations(records: SupplyRecord[], settings: PlantSettings
       currentFarmers = [];
     };
     dayRecords.forEach((record) => {
-      if (currentTonnes + record.tonnes > TRUCK_CAPACITY_TONNES && currentFarmers.length) flush();
-      currentTonnes += record.tonnes;
+      const recordTonnes = safeTonnes(record);
+      if (currentTonnes + recordTonnes > TRUCK_CAPACITY_TONNES && currentFarmers.length) flush();
+      currentTonnes += recordTonnes;
       currentFarmers.push(record);
       if (currentTonnes >= TRUCK_CAPACITY_TONNES) flush();
     });
@@ -656,8 +808,8 @@ export function buildOperations(records: SupplyRecord[], settings: PlantSettings
   return loads;
 }
 
-export function formatNaira(value: number | null | undefined) {
-  return value == null ? '—' : `₦${value.toLocaleString()}`;
+export function formatNaira(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) ? `₦${value.toLocaleString()}` : '—';
 }
 
 export function settingsGateHours(settings: PlantSettings) {

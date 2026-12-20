@@ -7,7 +7,11 @@
     "build": "next build",
     "generate:voice": "node scripts/generate-voice.mjs",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "verify:verdict": "node scripts/verify-verdict.mjs",
+    "verify:ui": "node scripts/verify-ui.mjs",
+    "verify:state": "node scripts/verify-state-migration.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",

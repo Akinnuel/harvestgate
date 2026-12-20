@@ -38,7 +38,7 @@ const outcomeClass: Record<OutcomeStatus, string> = {
 type StageStatus = 'done' | 'active' | 'upcoming' | 'skipped';
 
 function shortName(call: CampaignCall) {
-  return call.farmerName.replace(' (dummy)', '');
+  return call.farmerName;
 }
 
 function currentStageFor(call: CampaignCall, simTime: number): CallStage {
@@ -69,7 +69,7 @@ function ActiveCallCard({ call, simTime }: { call: CampaignCall; simTime: number
         </div>
         <div className="call-timer">
           <strong>{formatSimClock(elapsed)} / {formatSimClock(call.durationSim)}</strong>
-          <span>simulated time · {Math.round(call.durationSim)}s call</span>
+          <span>campaign time · {Math.round(call.durationSim)}s call</span>
         </div>
       </div>
       <div className="call-progress" aria-hidden="true">
@@ -109,7 +109,7 @@ function CompletedCallRow({ call, simTime }: { call: CampaignCall; simTime: numb
             <span>{call.language} · {purposeLabels[call.purpose]} · {call.district}</span>
           </span>
           <span className="call-summary-meta">
-            <span className="pill">{formatSimClock(call.durationSim)} simulated</span>
+            <span className="pill">{formatSimClock(call.durationSim)} campaign</span>
             <span className={`pill ${outcomeClass[call.outcome.status]}`}>
               {outcomeLabels[call.outcome.status]}
               {call.outcome.tonnes > 0 ? ` · ${call.outcome.tonnes.toFixed(2)}t` : ''}
@@ -118,7 +118,7 @@ function CompletedCallRow({ call, simTime }: { call: CampaignCall; simTime: numb
         </summary>
         <div className="call-details">
           <p className="muted">
-            Simulated duration {formatSimClock(call.durationSim)} ({Math.round(call.durationSim)}s). Recorded at close only.
+            Call duration {formatSimClock(call.durationSim)} ({Math.round(call.durationSim)}s). Recorded at close only.
           </p>
           <ol className="stage-list compact">
             {call.stages.map((stage) => {
@@ -158,7 +158,7 @@ export default function CallTimeline({ calls, simTime }: { calls: CampaignCall[]
       <div className="card-head">
         <span>Call timeline</span>
         <span className="muted">
-          {active.length} live · {completed.length} closed · simulated time · {CAMPAIGN_ACCELERATION}× accelerated
+          {active.length} live · {completed.length} closed · campaign time · {CAMPAIGN_ACCELERATION}× accelerated timeline
         </span>
       </div>
 
