@@ -1,6 +1,0 @@
-Read V2_PLAN.md. Implement realism + persistence. Dummy data labelled. No fake claims. Build must pass. Commit logically. Do not deploy/push. Never print/commit keys.
-1. Campaign call realism: each call has stages ringing -> greeting/respect -> quantity -> baskets clarification -> day/gate -> close, with simulated call duration 60-150 seconds shown as elapsed timer (accelerated playback, label simulated time). Confirmation only after stages complete, never instant. Parallel calls allowed, staggered.
-2. Outcome distribution: not everybody confirms. Mix: confirmed, partial quantity, declined/side-sold, unreachable, callback later, conflict. Agent reacts: partial fills gap search, declined triggers risk intervention/replacement call, callback rescheduled.
-3. Persistence: state survives refresh. Implement storage adapter: if NEXT_PUBLIC_SUPABASE_URL + NEXT_PUBLIC_SUPABASE_ANON_KEY set, persist campaign/supply state to Supabase table harvestgate_state (single-row jsonb, id='demo') via REST; else localStorage fallback labelled in UI. Add supabase/schema.sql with table + RLS demo policies. Add Reset demo button clearing persisted state to seed. ?demo=1 deterministic sequence still works and does not overwrite persisted state until run.
-4. Respectful fixed greeting lines per language with elder register in voice-lines.
-Verify npm run build.
