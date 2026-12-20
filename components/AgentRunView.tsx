@@ -48,6 +48,8 @@ const exceptionLabels: Record<ExceptionType, string> = {
   'price-reward': 'Price / reward approval',
   conflict: 'Conflict clarification',
   'side-selling': 'Side-selling approval',
+  transport: 'Transport approval',
+  unreachable: 'Unreachable escalation',
 };
 
 const followUpLabels: Record<NonNullable<CampaignEvent['followUp']>, string> = {

@@ -6,3 +6,10 @@ out
 .vercel
 *.tsbuildinfo
 next-env.d.ts.bak
+
+# Private build prompts and plans
+*_PROMPT.md
+V2_PLAN.md
+BUILDER_INTRO.md
+.deploy/
+voice-samples/

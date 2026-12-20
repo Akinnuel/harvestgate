@@ -1,4 +1,5 @@
-import type { CampaignPlan, PersistedState } from './types';
+import { DEFAULT_SETTINGS, normalizeSettings } from './sunday';
+import type { PersistedState, PlantSettings } from './types';
 
 export type StorageMode = 'supabase' | 'localStorage';
 
@@ -9,13 +10,11 @@ export interface StorageStatus {
   fallback: boolean;
 }
 
-const LOCAL_KEY = 'harvestgate_state_v1';
+const LOCAL_KEY = 'harvestgate_state_v2';
 const TABLE = 'harvestgate_state';
 const ROW_ID = 'demo';
 
 function readSupabaseConfig(): { url: string; key: string } | null {
-  // NEXT_PUBLIC_* values are inlined at build time. The anon key is designed to
-  // be public, but real values still never belong in this repository.
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (typeof url !== 'string' || typeof key !== 'string') return null;
@@ -27,19 +26,9 @@ function readSupabaseConfig(): { url: string; key: string } | null {
 
 export function configuredStorageStatus(): StorageStatus {
   if (readSupabaseConfig()) {
-    return {
-      mode: 'supabase',
-      label: 'Supabase persistence',
-      detail: `${TABLE} · id=${ROW_ID} · REST`,
-      fallback: false,
-    };
+    return { mode: 'supabase', label: 'Demo data', detail: 'Saved for this demo', fallback: false };
   }
-  return {
-    mode: 'localStorage',
-    label: 'localStorage fallback',
-    detail: 'NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY not set; state stays in this browser.',
-    fallback: true,
-  };
+  return { mode: 'localStorage', label: 'Demo data', detail: 'Saved in this browser', fallback: true };
 }
 
 function readLocal(): PersistedState | null {
@@ -58,7 +47,7 @@ function writeLocal(state: PersistedState) {
   try {
     window.localStorage.setItem(LOCAL_KEY, JSON.stringify(state));
   } catch {
-    // Storage can be unavailable (private mode / quota). The in-memory demo still works.
+    // Private-mode/quota failures leave the in-memory demo usable.
   }
 }
 
@@ -67,99 +56,84 @@ function removeLocal() {
   try {
     window.localStorage.removeItem(LOCAL_KEY);
   } catch {
-    // Ignore storage removal failures.
+    // Ignore removal failures.
   }
 }
 
-function normalizeState(raw: unknown): PersistedState | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const candidate = raw as Partial<PersistedState>;
-  if (candidate.version !== 1) return null;
-  if (!Array.isArray(candidate.records) || !Array.isArray(candidate.rewards) || !Array.isArray(candidate.exceptions)) {
-    return null;
+const CURRENT_STATE_VERSION = 3;
+const LEGACY_DEFAULT_PLANT_NEED_TONNES = 800;
+
+export function migratePersistedSettings(settings: PlantSettings, fromVersion: number): PlantSettings {
+  if (fromVersion < CURRENT_STATE_VERSION && settings.plantNeedTonnesPerWeek === LEGACY_DEFAULT_PLANT_NEED_TONNES) {
+    return { ...settings, plantNeedTonnesPerWeek: DEFAULT_SETTINGS.plantNeedTonnesPerWeek };
   }
-  const planCandidate = candidate.plan as CampaignPlan | null | undefined;
-  const plan =
-    planCandidate &&
-    typeof planCandidate === 'object' &&
-    Array.isArray(planCandidate.events) &&
-    Array.isArray(planCandidate.calls) &&
-    typeof planCandidate.totalSimSeconds === 'number'
-      ? planCandidate
-      : null;
-  const stateCandidate = candidate.campaignState;
-  const campaignState =
-    stateCandidate === 'idle' ||
-    stateCandidate === 'planning' ||
-    stateCandidate === 'running' ||
-    stateCandidate === 'complete' ||
-    stateCandidate === 'error'
-      ? stateCandidate
-      : 'idle';
-  const safeState = (campaignState === 'planning' || campaignState === 'running') && !plan ? 'idle' : campaignState;
+  return settings;
+}
+
+export function normalizeState(raw: unknown): PersistedState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Omit<Partial<PersistedState>, 'version'> & { version?: unknown };
+  const fromVersion = candidate.version;
+  if (fromVersion !== 2 && fromVersion !== 3) return null;
+  if (
+    !Array.isArray(candidate.farmers) ||
+    !Array.isArray(candidate.records) ||
+    !Array.isArray(candidate.rewards) ||
+    !Array.isArray(candidate.exceptions) ||
+    !Array.isArray(candidate.calls)
+  ) return null;
+  const finite = (value: unknown, fallback = 0) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
   return {
-    version: 1,
-    records: candidate.records as PersistedState['records'],
-    rewards: candidate.rewards as PersistedState['rewards'],
-    exceptions: candidate.exceptions as PersistedState['exceptions'],
-    campaignState: safeState,
-    simTime:
-      typeof candidate.simTime === 'number' && Number.isFinite(candidate.simTime)
-        ? Math.max(0, candidate.simTime)
-        : 0,
-    plan,
-    processedEventIds: Array.isArray(candidate.processedEventIds)
-      ? candidate.processedEventIds.filter((id): id is string => typeof id === 'string')
+    version: CURRENT_STATE_VERSION,
+    settings: migratePersistedSettings(normalizeSettings(candidate.settings), fromVersion),
+    farmers: candidate.farmers,
+    records: candidate.records,
+    rewards: candidate.rewards,
+    exceptions: candidate.exceptions,
+    calls: candidate.calls,
+    simTime: Math.max(0, finite(candidate.simTime)),
+    processedCallIds: Array.isArray(candidate.processedCallIds)
+      ? candidate.processedCallIds.filter((id): id is string => typeof id === 'string')
       : [],
-    savedAt: typeof candidate.savedAt === 'number' ? candidate.savedAt : Date.now(),
+    running: candidate.running === true,
+    paused: candidate.paused === true,
+    savedAt: finite(candidate.savedAt, Date.now()),
   };
 }
 
 function supabaseHeaders(config: { url: string; key: string }, extra: Record<string, string> = {}) {
-  return {
-    apikey: config.key,
-    Authorization: `Bearer ${config.key}`,
-    Accept: 'application/json',
-    ...extra,
-  };
+  return { apikey: config.key, Authorization: `Bearer ${config.key}`, Accept: 'application/json', ...extra };
 }
 
 function supabaseStatus(detailSuffix = 'REST'): StorageStatus {
   return {
     mode: 'supabase',
-    label: 'Supabase persistence',
-    detail: `${TABLE} · id=${ROW_ID} · ${detailSuffix}`,
+    label: 'Demo data',
+    detail: detailSuffix === 'cleared' ? 'Demo reset' : 'Saved for this demo',
     fallback: false,
   };
 }
 
+const localFallbackStatus = (): StorageStatus => ({
+  mode: 'localStorage',
+  label: 'Demo data',
+  detail: 'Saved in this browser',
+  fallback: true,
+});
+
 export async function loadPersistedState(): Promise<{ state: PersistedState | null; status: StorageStatus }> {
   const config = readSupabaseConfig();
-  if (!config) {
-    return { state: readLocal(), status: configuredStorageStatus() };
-  }
+  if (!config) return { state: readLocal(), status: configuredStorageStatus() };
   try {
     const response = await fetch(
       `${config.url}/rest/v1/${TABLE}?id=eq.${encodeURIComponent(ROW_ID)}&select=state,updated_at`,
-      {
-        headers: supabaseHeaders(config),
-        cache: 'no-store',
-      },
+      { headers: supabaseHeaders(config), cache: 'no-store' },
     );
     if (!response.ok) throw new Error(`supabase ${response.status}`);
     const rows = (await response.json()) as Array<{ state?: unknown }>;
-    const state = normalizeState(rows?.[0]?.state);
-    return { state, status: supabaseStatus() };
+    return { state: normalizeState(rows?.[0]?.state), status: supabaseStatus() };
   } catch {
-    return {
-      state: readLocal(),
-      status: {
-        mode: 'localStorage',
-        label: 'localStorage fallback',
-        detail: `Supabase request failed; state stays in this browser (${TABLE} · id=${ROW_ID} was not reachable).`,
-        fallback: true,
-      },
-    };
+    return { state: readLocal(), status: localFallbackStatus() };
   }
 }
 
@@ -173,31 +147,15 @@ export async function savePersistedState(state: PersistedState, signal?: AbortSi
           'Content-Type': 'application/json',
           Prefer: 'resolution=merge-duplicates,return=minimal',
         }),
-        body: JSON.stringify({
-          id: ROW_ID,
-          state,
-          updated_at: new Date(state.savedAt).toISOString(),
-        }),
+        body: JSON.stringify({ id: ROW_ID, state, updated_at: new Date(state.savedAt).toISOString() }),
         signal,
       });
       if (!response.ok) throw new Error(`supabase ${response.status}`);
       return supabaseStatus();
     } catch {
-      if (signal?.aborted) {
-        return {
-          mode: 'supabase',
-          label: 'Supabase persistence',
-          detail: `${TABLE} · id=${ROW_ID} · save cancelled`,
-          fallback: false,
-        };
-      }
+      if (signal?.aborted) return { mode: 'supabase', label: 'Demo data', detail: 'Save cancelled', fallback: false };
       writeLocal(state);
-      return {
-        mode: 'localStorage',
-        label: 'localStorage fallback',
-        detail: 'Supabase save failed; state was saved in this browser instead.',
-        fallback: true,
-      };
+      return localFallbackStatus();
     }
   }
   writeLocal(state);
@@ -216,11 +174,8 @@ export async function clearPersistedState(): Promise<StorageStatus> {
     if (!response.ok) throw new Error(`supabase ${response.status}`);
     return supabaseStatus('cleared');
   } catch {
-    return {
-      mode: 'localStorage',
-      label: 'localStorage fallback',
-      detail: 'Supabase clear failed; local browser state was cleared instead.',
-      fallback: true,
-    };
+    return { mode: 'localStorage', label: 'Demo data', detail: 'Supabase clear failed; browser state cleared.', fallback: true };
   }
 }
+
+export const STORAGE_DEFAULT_SETTINGS = DEFAULT_SETTINGS;

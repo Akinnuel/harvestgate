@@ -2,22 +2,25 @@
 
 import Image from 'next/image';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import AgentRunView from '@/components/AgentRunView';
-import HomeView from '@/components/HomeView';
+import CallCenterView from '@/components/CallCenterView';
+import DashboardView from '@/components/DashboardView';
+import ExceptionsView from '@/components/ExceptionsView';
+import FarmerSheetView from '@/components/FarmerSheetView';
 import LiveCallView from '@/components/LiveCallView';
-import OperationsView from '@/components/OperationsView';
+import OperationsSundayView from '@/components/OperationsSundayView';
+import SettingsView from '@/components/SettingsView';
+import { farmers as seedFarmers } from '@/lib/data';
 import {
-  buildTruckloads,
-  districtSummaryRows,
-  farmers,
-  initialRecords,
-  initialRewards,
-  liveDemandDays,
-  liveVerdict,
-  riskQueue,
-} from '@/lib/data';
-import { DEMO_EPOCH, campaignPlan, initialExceptions } from '@/lib/campaign';
-import { CAMPAIGN_ACCELERATION } from '@/lib/sim';
+  DEFAULT_SETTINGS,
+  SUNDAY_ACCELERATION,
+  buildOperations,
+  callOutcomeRecord,
+  initialSundayRecords,
+  normalizeSettings,
+  planCampaign,
+  settingsDistrictRows,
+  settingsVerdict,
+} from '@/lib/sunday';
 import {
   clearPersistedState,
   configuredStorageStatus,
@@ -26,198 +29,167 @@ import {
   type StorageStatus,
 } from '@/lib/storage';
 import type {
-  CampaignCall,
-  CampaignEvent,
-  CampaignPlan,
-  CampaignState,
-  ExceptionTask,
+  OrchestratedCall,
   PersistedState,
+  PlantSettings,
   RewardReceipt,
+  SheetFarmer,
+  SundayException,
   SupplyRecord,
 } from '@/lib/types';
 
-type View = 'home' | 'agent' | 'call' | 'operations';
+type View = 'home' | 'calls' | 'farmers' | 'exceptions' | 'operations' | 'settings' | 'call';
 
 const navigation: Array<{ id: View; label: string; short: string }> = [
   { id: 'home', label: 'Supply verdict', short: 'Home' },
-  { id: 'agent', label: 'Agent run', short: 'Agent' },
-  { id: 'call', label: 'Live call', short: 'Call' },
+  { id: 'calls', label: 'Call center', short: 'Calls' },
+  { id: 'farmers', label: 'Farmer sheet', short: 'Farmers' },
+  { id: 'exceptions', label: 'Exceptions', short: 'Exceptions' },
   { id: 'operations', label: 'Operations', short: 'Ops' },
+  { id: 'settings', label: 'Settings', short: 'Settings' },
+  { id: 'call', label: 'Mic call (secondary)', short: 'Mic' },
 ];
+
+function seedExceptions(records: SupplyRecord[]): SundayException[] {
+  return records
+    .filter((record) => record.status === 'conflict')
+    .map((record) => ({
+      id: `EX-SEED-${record.id}`,
+      type: 'conflict',
+      farmerId: record.farmerId,
+      farmerName: record.farmerName,
+      district: record.district,
+      clusterName: record.clusterName,
+      issue: `Seed conflict: ${record.tonnes.toFixed(2)}t read-back needs clarification`,
+      detail: 'Dummy seed row excluded from counted supply until a human decides.',
+      tonnesAtStake: record.tonnes,
+      recommendation: 'Approve the conservative read-back or dismiss until reweighed.',
+      status: 'pending',
+      harvestDay: record.harvestDay,
+    }));
+}
 
 export default function Page() {
   const [view, setView] = useState<View>('home');
-  const [demoMode, setDemoMode] = useState(false);
-  const [records, setRecords] = useState<SupplyRecord[]>(initialRecords);
-  const [rewards, setRewards] = useState<RewardReceipt[]>(initialRewards);
-  const [exceptions, setExceptions] = useState<ExceptionTask[]>(() => initialExceptions(initialRecords));
-  const [plan, setPlan] = useState<CampaignPlan | null>(null);
-  const [campaignState, setCampaignState] = useState<CampaignState>('idle');
-  const [campaignError, setCampaignError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<PlantSettings>(DEFAULT_SETTINGS);
+  const [farmers, setFarmers] = useState<SheetFarmer[]>(seedFarmers);
+  const [records, setRecords] = useState<SupplyRecord[]>(initialSundayRecords);
+  const [rewards, setRewards] = useState<RewardReceipt[]>([]);
+  const [exceptions, setExceptions] = useState<SundayException[]>(() => seedExceptions(initialSundayRecords()));
+  const [calls, setCalls] = useState<OrchestratedCall[]>([]);
   const [simTime, setSimTime] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [peepCallId, setPeepCallId] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
-  const [persistenceUnlocked, setPersistenceUnlocked] = useState(false);
   const [storageStatus, setStorageStatus] = useState<StorageStatus>(() => configuredStorageStatus());
-  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [resetting, setResetting] = useState(false);
 
-  const planningTimerRef = useRef<number | null>(null);
+  const simTimeRef = useRef(0);
+  const processedCallIdsRef = useRef<Set<string>>(new Set());
+  const startedOnceRef = useRef(false);
+  const latestSnapshotRef = useRef<PersistedState | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
-  const simTimeRef = useRef(0);
-  const processedEventIdsRef = useRef<Set<string>>(new Set());
-  const latestSnapshotRef = useRef<PersistedState | null>(null);
-  const idCounterRef = useRef(0);
 
-  // Hydrate: demo mode starts from the deterministic seed and leaves saved state
-  // untouched until the campaign is run. Normal mode restores persisted state.
   useEffect(() => {
     let cancelled = false;
-    const params = new URLSearchParams(window.location.search);
-    const isDemo = params.get('demo') === '1';
-    setDemoMode(isDemo);
-
-    if (isDemo) {
-      setStorageStatus(configuredStorageStatus());
-      setHydrated(true);
-      return () => {
-        cancelled = true;
-      };
-    }
-
     void loadPersistedState().then(({ state, status }) => {
       if (cancelled) return;
       setStorageStatus(status);
       if (state) {
+        setSettings(normalizeSettings(state.settings));
+        setFarmers(state.farmers);
         setRecords(state.records);
         setRewards(state.rewards);
         setExceptions(state.exceptions);
-        setPlan(state.plan);
+        setCalls(state.calls);
         setSimTime(state.simTime);
         simTimeRef.current = state.simTime;
-        processedEventIdsRef.current = new Set(state.processedEventIds);
-        setCampaignState(state.campaignState);
+        processedCallIdsRef.current = new Set(state.processedCallIds);
+        setRunning(state.running);
+        setPaused(state.paused);
+        startedOnceRef.current = state.calls.length > 0;
         setLastSavedAt(state.savedAt);
-        setPersistenceUnlocked(true);
-        setStorageMessage('Restored saved state.');
+        setStorageMessage('Restored saved sheet, settings, calls, and outcomes.');
       } else {
-        setPersistenceUnlocked(true);
-        setStorageMessage('No saved state yet; showing the seed.');
+        setStorageMessage('No saved state yet; showing the deterministic dummy seed.');
       }
       setHydrated(true);
     });
-
     return () => {
       cancelled = true;
     };
   }, []);
 
-  useEffect(
-    () => () => {
-      if (planningTimerRef.current) window.clearTimeout(planningTimerRef.current);
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      saveAbortRef.current?.abort();
-    },
-    [],
-  );
+  useEffect(() => () => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveAbortRef.current?.abort();
+  }, []);
 
-  const verdict = useMemo(() => liveVerdict(records), [records]);
-  const districts = useMemo(() => districtSummaryRows(records), [records]);
-  const demandDays = useMemo(() => liveDemandDays(records), [records]);
-  const truckloads = useMemo(() => buildTruckloads(records), [records]);
-  const interventions = useMemo(() => riskQueue(records), [records]);
+  const verdict = useMemo(() => settingsVerdict(records, settings), [records, settings]);
+  const districts = useMemo(() => settingsDistrictRows(records, settings), [records, settings]);
+  const truckloads = useMemo(() => buildOperations(records, settings), [records, settings]);
 
-  const calls = useMemo<CampaignCall[]>(() => plan?.calls ?? [], [plan]);
-  const visibleEvents = useMemo<CampaignEvent[]>(
-    () => (plan ? plan.events.filter((event) => event.atSim <= simTime) : []),
-    [plan, simTime],
-  );
-  const activeCalls = useMemo(
-    () => calls.filter((call) => call.startedAtSim <= simTime && simTime < call.outcome.recordedAtSim),
-    [calls, simTime],
-  );
-  const completedCalls = useMemo(
-    () => calls.filter((call) => call.outcome.recordedAtSim <= simTime),
-    [calls, simTime],
-  );
-  const startedCalls = useMemo(
-    () => calls.filter((call) => call.startedAtSim <= simTime),
-    [calls, simTime],
-  );
+  const startCampaign = useCallback((
+    sourceFarmers: SheetFarmer[],
+    sourceRecords: SupplyRecord[],
+    sourceSettings: PlantSettings,
+  ) => {
+    const planned = planCampaign(sourceFarmers, sourceRecords, sourceSettings);
+    processedCallIdsRef.current = new Set();
+    simTimeRef.current = 0;
+    setSimTime(0);
+    setCalls(planned.calls);
+    setExceptions(seedExceptions(sourceRecords));
+    setRecords(sourceRecords);
+    setRunning(true);
+    setPaused(false);
+    startedOnceRef.current = true;
+    setPeepCallId(null);
+    setStorageMessage(
+      planned.backupCalls.length > 0
+        ? `Auto-started from the weekly coverage gap trigger; ${planned.backupCalls.length} gap-fill backup call(s) queued to reach 95%.`
+        : 'Auto-started from the weekly coverage gap trigger.',
+    );
+  }, []);
 
-  const nextId = useCallback(
-    (prefix: string) => {
-      idCounterRef.current += 1;
-      return demoMode
-        ? `${prefix}-DEMO-${String(idCounterRef.current).padStart(3, '0')}`
-        : `${prefix}-${Date.now().toString(36).toUpperCase()}`;
-    },
-    [demoMode],
-  );
+  // AUTO-START: no manual Run ignition exists. This runs once after hydration or reset.
+  useEffect(() => {
+    if (!hydrated || startedOnceRef.current || running) return;
+    if (!verdict.autoTrigger) return;
+    startCampaign(farmers, records, settings);
+  }, [hydrated, running, verdict.autoTrigger, farmers, records, settings, startCampaign]);
 
-  const unlockPersistence = useCallback(() => {
-    // In ?demo=1 mode, persisted state is only overwritten once a campaign run starts.
-    if (!demoMode) setPersistenceUnlocked(true);
-  }, [demoMode]);
-
-  const applyEvent = useCallback(
-    (event: CampaignEvent) => {
-      if (event.record && event.farmerId) {
-        const farmer = farmers.find((item) => item.id === event.farmerId);
-        if (farmer) {
-          const record: SupplyRecord = {
-            id: `SR-AGENT-${event.id}`,
-            farmerId: farmer.id,
-            farmerName: farmer.dummyName,
-            clusterId: farmer.clusterId,
-            clusterName: farmer.clusterName,
-            district: farmer.district,
-            crop: 'Tomato',
-            tonnes: event.record.tonnes,
-            harvestDay: event.record.harvestDay,
-            windowLabel: `D+${event.record.harvestDay}`,
-            language: farmer.language,
-            confidence: event.record.confidence,
-            status: event.record.status,
-            source: 'agent',
-            extractionMode: 'deterministic',
-            notes: event.record.notes,
-            basketConfirmed: event.record.basketConfirmed,
-            countsTowardVerdict: event.record.countsTowardVerdict ?? event.record.status === 'confirmed',
-            createdAt: demoMode ? DEMO_EPOCH + Math.round(event.atSim * 1000) : Date.now(),
-          };
-          setRecords((current) => [record, ...current.filter((item) => item.id !== record.id)]);
-        }
-      }
-      if (event.kind === 'exception' && event.exception) {
-        setExceptions((current) => [
-          ...current.filter((item) => item.id !== event.exception!.id),
-          { ...event.exception!, status: 'pending' },
+  const processCallsUpTo = useCallback((nextSim: number) => {
+    calls.forEach((call) => {
+      if (call.outcome.recordedAtSim > nextSim || processedCallIdsRef.current.has(call.id)) return;
+      const farmer = farmers.find((item) => item.id === call.farmerId);
+      if (!farmer) return;
+      processedCallIdsRef.current.add(call.id);
+      const record = callOutcomeRecord(
+        call,
+        farmer,
+        Date.UTC(2026, 0, 5) + Math.round(call.outcome.recordedAtSim * 1000),
+      );
+      setRecords((currentRecords) => [
+        record,
+        ...currentRecords.filter((item) => item.farmerId !== record.farmerId),
+      ]);
+      if (call.exception) {
+        setExceptions((currentExceptions) => [
+          call.exception!,
+          ...currentExceptions.filter((item) => item.id !== call.exception!.id),
         ]);
       }
-    },
-    [demoMode],
-  );
+    });
+  }, [calls, farmers]);
 
-  const processEventsUpTo = useCallback(
-    (nextSim: number) => {
-      if (!plan) return;
-      const newlyReached = plan.events.filter(
-        (event) => event.atSim <= nextSim && !processedEventIdsRef.current.has(event.id),
-      );
-      newlyReached.forEach((event) => {
-        processedEventIdsRef.current.add(event.id);
-        applyEvent(event);
-      });
-    },
-    [plan, applyEvent],
-  );
-
-  // Accelerated simulated campaign clock. Each call's duration is 60–150 simulated
-  // seconds; outcomes are applied only when the close stage is reached.
   useEffect(() => {
-    if (campaignState !== 'running' || !plan) return;
+    if (!running || paused || calls.length === 0) return;
+    const totalSimSeconds = Math.max(...calls.map((call) => call.outcome.recordedAtSim)) + 2;
     const baseSim = simTimeRef.current;
     const startedReal = performance.now();
     let cancelled = false;
@@ -225,45 +197,41 @@ export default function Page() {
     const tick = () => {
       if (cancelled) return;
       const elapsedRealSeconds = (performance.now() - startedReal) / 1000;
-      const nextSim = Math.min(plan.totalSimSeconds, baseSim + elapsedRealSeconds * CAMPAIGN_ACCELERATION);
+      const nextSim = Math.min(totalSimSeconds, baseSim + elapsedRealSeconds * SUNDAY_ACCELERATION);
       simTimeRef.current = nextSim;
       setSimTime(nextSim);
-      processEventsUpTo(nextSim);
-      if (nextSim >= plan.totalSimSeconds) setCampaignState('complete');
+      processCallsUpTo(nextSim);
+      if (nextSim >= totalSimSeconds) setRunning(false);
     };
-
     tick();
     const interval = window.setInterval(tick, 100);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [campaignState, plan, processEventsUpTo]);
+  }, [running, paused, calls, processCallsUpTo]);
 
-  const snapshot = useMemo<PersistedState>(
-    () => ({
-      version: 1,
-      records,
-      rewards,
-      exceptions,
-      campaignState,
-      simTime: Math.round(simTime * 10) / 10,
-      plan,
-      processedEventIds: Array.from(processedEventIdsRef.current),
-      savedAt: Date.now(),
-    }),
-    [records, rewards, exceptions, campaignState, simTime, plan],
-  );
+  const snapshot = useMemo<PersistedState>(() => ({
+    version: 3,
+    settings,
+    farmers,
+    records,
+    rewards,
+    exceptions,
+    calls,
+    simTime: Math.round(simTime * 10) / 10,
+    processedCallIds: Array.from(processedCallIdsRef.current),
+    running,
+    paused,
+    savedAt: Date.now(),
+  }), [settings, farmers, records, rewards, exceptions, calls, simTime, running, paused]);
 
   useEffect(() => {
     latestSnapshotRef.current = snapshot;
   }, [snapshot]);
 
-  // Throttled persistence: one save in flight at a time, always writing the latest snapshot.
   useEffect(() => {
-    if (!hydrated || !persistenceUnlocked) return;
-    if (campaignState === 'planning' && !plan) return;
-    if (saveTimerRef.current !== null) return;
+    if (!hydrated || saveTimerRef.current !== null) return;
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       const current = latestSnapshotRef.current;
@@ -275,363 +243,209 @@ export default function Page() {
         if (controller.signal.aborted) return;
         saveAbortRef.current = null;
         setStorageStatus((previous) =>
-          previous.mode === status.mode &&
-          previous.detail === status.detail &&
-          previous.fallback === status.fallback
+          previous.mode === status.mode && previous.detail === status.detail && previous.fallback === status.fallback
             ? previous
             : status,
         );
         setLastSavedAt(current.savedAt);
       });
     }, 700);
-  }, [hydrated, persistenceUnlocked, snapshot, campaignState, plan]);
+  }, [hydrated, snapshot]);
 
-  const runAgent = useCallback(() => {
-    if (campaignState === 'planning' || campaignState === 'running') return;
-    if (planningTimerRef.current) {
-      window.clearTimeout(planningTimerRef.current);
-      planningTimerRef.current = null;
-    }
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    saveAbortRef.current?.abort();
-    saveAbortRef.current = null;
-    idCounterRef.current = 0;
-    processedEventIdsRef.current = new Set();
-    simTimeRef.current = 0;
-    setSimTime(0);
-    setPlan(null);
-    setCampaignError(null);
-    setExceptions(initialExceptions(initialRecords));
-    setRecords(initialRecords);
-    setRewards(initialRewards);
-    setCampaignState('planning');
-    setPersistenceUnlocked(true);
-    setStorageMessage(demoMode ? 'Deterministic demo run started; state is now saved.' : 'Campaign started; state is now saved.');
+  const saveSettings = useCallback((next: PlantSettings) => {
+    const normalized = normalizeSettings(next);
+    setSettings(normalized);
+    setStorageMessage('Settings saved.');
+  }, []);
 
-    planningTimerRef.current = window.setTimeout(() => {
-      planningTimerRef.current = null;
-      try {
-        const nextPlan = campaignPlan(farmers, initialRecords);
-        if (nextPlan.events.length === 0) throw new Error('Campaign plan is empty.');
-        simTimeRef.current = 0;
-        setSimTime(0);
-        setPlan(nextPlan);
-        setCampaignState('running');
-      } catch (error) {
-        setCampaignState('error');
-        setCampaignError(error instanceof Error ? error.message : 'Campaign failed to start.');
-      }
-    }, 450);
-  }, [campaignState, demoMode]);
+  const saveFarmer = useCallback((next: SheetFarmer) => {
+    setFarmers((current) => current.map((farmer) => (farmer.id === next.id ? next : farmer)));
+    setStorageMessage('Farmer row saved.');
+  }, []);
 
-  const issueTaskReward = useCallback(
-    (task: ExceptionTask, resolvedAt: number) => {
-      if (!task.rewardAmount) return;
-      const receipt: RewardReceipt = {
-        id: demoMode ? `MOMO-SIM-${task.id}` : nextId('MOMO-SIM'),
-        farmerId: task.farmerId,
-        farmerName: task.farmerName,
-        amountNaira: task.rewardAmount,
-        reason:
-          task.type === 'side-selling'
-            ? 'Side-selling intervention: early collection + loyalty reward (dummy)'
-            : 'Price/reward support approved to hold supply (dummy)',
-        issuedAt: resolvedAt,
-        state: 'settled',
-      };
-      setRewards((current) => [receipt, ...current.filter((item) => item.id !== receipt.id)]);
-    },
-    [demoMode, nextId],
-  );
+  const addFarmer = useCallback((next: SheetFarmer) => {
+    setFarmers((current) => [next, ...current]);
+    setStorageMessage('Dummy farmer row added.');
+  }, []);
 
-  function handleRecord(record: SupplyRecord) {
-    unlockPersistence();
-    const normalized: SupplyRecord = {
-      ...record,
-      countsTowardVerdict: record.status === 'confirmed',
+  const issueTaskReward = useCallback((task: SundayException, resolvedAt: number) => {
+    if (!task.rewardAmount) return;
+    const receipt: RewardReceipt = {
+      id: `MOMO-DUMMY-${task.id}`,
+      farmerId: task.farmerId,
+      farmerName: task.farmerName,
+      amountNaira: task.rewardAmount,
+      reason: `${task.type.replace('-', ' ')} approval (dummy)`,
+      issuedAt: resolvedAt,
+      state: 'settled',
     };
-    setRecords((current) => {
-      const existing = current.find((item) => item.farmerId === normalized.farmerId);
-      let next = current;
-      if (normalized.status === 'conflict' && existing) {
-        next = next.map((item) =>
-          item.id === existing.id
-            ? {
-                ...item,
-                status: 'conflict' as const,
-                countsTowardVerdict: false,
-                notes: [...item.notes, 'A later call reported a different quantity; excluded until resolved.'],
-              }
-            : item,
-        );
-      }
-      return [normalized, ...next.filter((item) => item.id !== normalized.id && item.farmerId !== normalized.farmerId)];
-    });
+    setRewards((current) => [receipt, ...current.filter((item) => item.id !== receipt.id)]);
+  }, []);
 
-    if (normalized.status === 'conflict') {
-      const task: ExceptionTask = {
-        id: `EX-CALL-${normalized.id}`,
-        type: 'conflict',
-        farmerId: normalized.farmerId,
-        farmerName: normalized.farmerName,
-        district: normalized.district,
-        clusterName: normalized.clusterName,
-        issue: `Conflicting quantities on duplicate call: ${normalized.previousTonnes?.toFixed(2) ?? '?'}t versus ${normalized.tonnes.toFixed(2)}t`,
-        detail: 'The call disagreed with an existing record. Both values stay out of counted supply until a human clarifies.',
-        tonnesAtStake: Number((normalized.previousTonnes ?? normalized.tonnes).toFixed(2)),
-        recommendation: 'Approve the conservative read-back or dismiss the duplicate until the aggregator reweighs.',
-        status: 'pending',
-        recordId: normalized.id,
-        harvestDay: normalized.harvestDay,
-      };
-      setExceptions((current) => {
-        const exists = current.some(
-          (item) => item.farmerId === normalized.farmerId && item.type === 'conflict' && item.status === 'pending',
-        );
-        return exists ? current : [...current, task];
-      });
-    }
-  }
-
-  function resolveException(id: string, decision: 'approved' | 'dismissed') {
+  const resolveException = useCallback((id: string, decision: 'approved' | 'dismissed') => {
     const task = exceptions.find((item) => item.id === id);
     if (!task || task.status !== 'pending') return;
-    unlockPersistence();
-    const resolvedAt = demoMode ? DEMO_EPOCH + exceptions.length * 1000 : Date.now();
+    const resolvedAt = Date.now();
     const farmer = farmers.find((item) => item.id === task.farmerId);
     const harvestDay = task.harvestDay ?? farmer?.harvestWindow.startDay ?? 1;
 
     if (decision === 'dismissed') {
-      setExceptions((current) =>
-        current.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                status: 'dismissed',
-                decision: `Human dismissed this ${item.type.replace('-', '/')} request; ${item.tonnesAtStake.toFixed(2)}t stays out of the verdict.`,
-                resolvedAt,
-              }
-            : item,
-        ),
-      );
+      setRecords((current) => current.map((record) =>
+        record.farmerId === task.farmerId && !['confirmed', 'partial'].includes(record.status)
+          ? { ...record, countsTowardVerdict: false, notes: [...record.notes, 'Human dismissed the exception; no tonnes counted.'] }
+          : record,
+      ));
+      setExceptions((current) => current.map((item) => item.id === id
+        ? { ...item, status: 'dismissed', decision: 'Human dismissed; tonnes stay out of the verdict.', resolvedAt }
+        : item));
       return;
     }
 
-    if (!farmer) return;
-    const approvedRecord: SupplyRecord = {
-      id: demoMode ? `SR-EX-${task.id}` : nextId('SR-EX'),
-      farmerId: farmer.id,
-      farmerName: farmer.dummyName,
-      clusterId: farmer.clusterId,
-      clusterName: farmer.clusterName,
-      district: farmer.district,
-      crop: 'Tomato',
-      tonnes: task.tonnesAtStake,
-      harvestDay,
-      windowLabel: `D+${harvestDay}`,
-      language: farmer.language,
-      confidence: 0.86,
-      status: 'confirmed',
-      source: 'agent',
-      extractionMode: 'deterministic',
-      notes: [
-        task.type === 'conflict'
-          ? `Human approved the clarified ${task.tonnesAtStake.toFixed(2)}t read-back; conflicting value excluded.`
-          : task.type === 'side-selling'
-            ? 'Human approved early collection + simulated loyalty reward to retain supply for the plant.'
-            : 'Human approved simulated price/reward support to hold supply for the plant.',
-      ],
-      countsTowardVerdict: true,
-      createdAt: resolvedAt,
-    };
-
-    setRecords((current) => {
-      const withoutOldConflicts = current.map((record) =>
-        record.farmerId === farmer.id && record.status === 'conflict'
-          ? { ...record, status: 'rejected' as const, countsTowardVerdict: false }
-          : record,
-      );
-      return [approvedRecord, ...withoutOldConflicts.filter((record) => record.id !== approvedRecord.id)];
-    });
-
-    if (task.type === 'side-selling' || task.type === 'price-reward') {
-      issueTaskReward(task, resolvedAt);
+    if (farmer && task.type !== 'unreachable') {
+      const approved: SupplyRecord = {
+        id: `SR-APPROVED-${task.id}`,
+        farmerId: farmer.id,
+        farmerName: farmer.dummyName,
+        clusterId: farmer.clusterId,
+        clusterName: farmer.clusterName,
+        district: farmer.district,
+        crop: farmer.crop,
+        tonnes: task.tonnesAtStake,
+        harvestDay,
+        windowLabel: `D+${harvestDay}`,
+        language: farmer.language,
+        confidence: 0.88,
+        status: 'confirmed',
+        source: 'escalation',
+        extractionMode: 'deterministic',
+        notes: [`Human approved ${task.type.replace('-', ' ')} exception; counted after approval.`],
+        countsTowardVerdict: true,
+        expectedBaskets: farmer.expectedBaskets,
+        basketKg: farmer.basketKg,
+        harvestDate: farmer.harvestDate,
+        priceAskedPerTonne: task.priceAskedPerTonne,
+        priceAgreedPerTonne: task.priceAskedPerTonne ?? settings.maxHaggleCeilingPerTonne,
+        createdAt: resolvedAt,
+      };
+      setRecords((current) => [approved, ...current.filter((record) => record.farmerId !== farmer.id)]);
+      if (task.type === 'price-reward' || task.type === 'side-selling') issueTaskReward(task, resolvedAt);
+    } else {
+      setRecords((current) => current.map((record) => record.farmerId === task.farmerId
+        ? { ...record, status: 'callback', countsTowardVerdict: false, notes: [...record.notes, 'Human approved aggregator follow-up; still not counted.'] }
+        : record));
     }
 
-    setExceptions((current) =>
-      current.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              status: 'approved',
-              decision:
-                task.type === 'conflict'
-                  ? `Human approved ${task.tonnesAtStake.toFixed(2)}t after clarification; conflicting value excluded.`
-                  : task.type === 'side-selling'
-                    ? `Human approved early collection + ₦${(task.rewardAmount ?? 0).toLocaleString()} reward; ${task.tonnesAtStake.toFixed(2)}t retained.`
-                    : `Human approved ₦${(task.rewardAmount ?? 0).toLocaleString()} price/reward support; ${task.tonnesAtStake.toFixed(2)}t retained.`,
-              resolvedAt,
-            }
-          : item,
-      ),
-    );
-  }
+    setExceptions((current) => current.map((item) => item.id === id
+      ? { ...item, status: 'approved', decision: `Human approved; ${task.type === 'unreachable' ? 'aggregator follow-up queued.' : `${task.tonnesAtStake.toFixed(2)}t counted.`}`, resolvedAt }
+      : item));
+  }, [exceptions, farmers, issueTaskReward, settings.maxHaggleCeilingPerTonne]);
 
-  function issueReward(intervention: (typeof interventions)[number]) {
-    unlockPersistence();
-    const issuedAt = demoMode ? DEMO_EPOCH + rewards.length * 1000 : Date.now();
-    const receipt: RewardReceipt = {
-      id: nextId('MOMO-SIM'),
-      farmerId: intervention.farmer.id,
-      farmerName: intervention.farmer.dummyName,
-      amountNaira: intervention.rewardAmount,
-      reason: `Loyalty reward for ${intervention.recommended.toLowerCase()} (dummy)`,
-      issuedAt,
-      state: 'sent',
-    };
-    setRewards((current) => [receipt, ...current]);
-    window.setTimeout(() => {
-      setRewards((current) => current.map((item) => (item.id === receipt.id ? { ...item, state: 'settled' } : item)));
-    }, 1200);
+  function handleRecord(record: SupplyRecord) {
+    setRecords((current) => [record, ...current.filter((item) => item.farmerId !== record.farmerId)]);
   }
 
   const resetDemo = useCallback(async () => {
-    if (planningTimerRef.current) {
-      window.clearTimeout(planningTimerRef.current);
-      planningTimerRef.current = null;
-    }
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    saveAbortRef.current?.abort();
-    saveAbortRef.current = null;
-    idCounterRef.current = 0;
-    processedEventIdsRef.current = new Set();
-    simTimeRef.current = 0;
-    setSimTime(0);
-    setPlan(null);
-    setCampaignState('idle');
-    setCampaignError(null);
-    setRecords(initialRecords);
-    setRewards(initialRewards);
-    setExceptions(initialExceptions(initialRecords));
-    setPersistenceUnlocked(false);
-    setLastSavedAt(null);
     setResetting(true);
-    setStorageMessage('Clearing saved state…');
+    setStorageMessage('Resetting and restoring dummy defaults…');
     const status = await clearPersistedState();
     setStorageStatus(status);
-    setStorageMessage('Saved state cleared; demo seed restored.');
+    const nextSettings = DEFAULT_SETTINGS;
+    const nextFarmers = seedFarmers;
+    const nextRecords = initialSundayRecords();
+    setSettings(nextSettings);
+    setFarmers(nextFarmers);
+    setRecords(nextRecords);
+    setRewards([]);
+    setExceptions(seedExceptions(nextRecords));
+    startedOnceRef.current = false;
+    startCampaign(nextFarmers, nextRecords, nextSettings);
     setResetting(false);
-  }, []);
+    setStorageMessage('Dummy seed restored; campaign auto-started again.');
+  }, [startCampaign]);
 
-  const busy = campaignState === 'planning' || campaignState === 'running';
+  const busy = running;
 
   return (
     <div className="app-shell">
       <header className="app-header">
         <div className="brand">
           <Image className="brand-mark" src="/brand/mark-green.png" alt="" width={36} height={37} priority />
-          <div>
-            <strong>harvestgate</strong>
-            <span>Will we have supply?</span>
-          </div>
+          <div><strong>harvestgate</strong><span>Will we have supply?</span></div>
         </div>
         <nav className="desktop-nav" aria-label="HarvestGate views">
           {navigation.map((item) => (
-            <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}>
-              {item.label}
-            </button>
+            <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}>{item.label}</button>
           ))}
         </nav>
-        <span className="header-note">
-          {demoMode ? 'demo seed · ?demo=1 · dummy data' : 'dummy farmers · live voice when keys are configured'}
-        </span>
+        <span className="header-note">dummy data</span>
       </header>
 
       <div className="storage-bar" role="status" aria-live="polite">
         <div className="storage-info">
           <span className={`pill ${storageStatus.fallback ? 'pill-live' : 'pill-good'}`}>{storageStatus.label}</span>
           <span>{storageStatus.detail}</span>
-          {demoMode && !persistenceUnlocked && <span className="storage-note">demo preview · saved state untouched until run</span>}
           {lastSavedAt && <span className="storage-note">last saved {new Date(lastSavedAt).toLocaleTimeString()}</span>}
           {storageMessage && <span className="storage-note">{storageMessage}</span>}
         </div>
         <button className="reset-button" onClick={() => void resetDemo()} disabled={resetting}>
-          {resetting ? 'Resetting…' : 'Reset demo'}
+          {resetting ? 'Resetting…' : 'Reset dummy demo'}
         </button>
       </div>
 
       <main>
         {view === 'home' && (
-          <HomeView
+          <DashboardView
             verdict={verdict}
             districts={districts}
-            demandDays={demandDays}
-            campaignState={campaignState}
-            campaignError={campaignError}
-            events={visibleEvents}
-            exceptions={exceptions}
-            truckloads={truckloads}
-            demoMode={demoMode}
-            simTime={simTime}
-            activeCalls={activeCalls}
-            startedCalls={startedCalls.length}
-            completedCalls={completedCalls.length}
-            totalCalls={calls.length}
-            planSummary={plan?.summary ?? null}
-            onRunAgent={runAgent}
-            onApproveException={(id) => resolveException(id, 'approved')}
-            onDismissException={(id) => resolveException(id, 'dismissed')}
-          />
-        )}
-        {view === 'agent' && (
-          <AgentRunView
-            events={visibleEvents}
             calls={calls}
             simTime={simTime}
-            acceleration={CAMPAIGN_ACCELERATION}
-            planSummary={plan?.summary ?? null}
-            campaignState={campaignState}
-            campaignError={campaignError}
-            progress={{ done: visibleEvents.length, total: plan?.events.length ?? 0 }}
-            verdict={verdict}
+            running={running}
+            paused={paused}
             exceptions={exceptions}
-            demoMode={demoMode}
-            onRunAgent={runAgent}
-          />
-        )}
-        {view === 'call' && <LiveCallView farmers={farmers} records={records} onRecord={handleRecord} />}
-        {view === 'operations' && (
-          <OperationsView
+            settings={settings}
             truckloads={truckloads}
-            interventions={interventions}
-            rewards={rewards}
-            onIssueReward={issueReward}
           />
         )}
+        {view === 'calls' && (
+          <CallCenterView
+            calls={calls}
+            simTime={simTime}
+            running={running}
+            paused={paused}
+            settings={settings}
+            peepCallId={peepCallId}
+            onTogglePause={() => setPaused((current) => !current)}
+            onPeep={setPeepCallId}
+            onClosePeep={() => setPeepCallId(null)}
+          />
+        )}
+        {view === 'farmers' && (
+          <FarmerSheetView farmers={farmers} records={records} onSaveFarmer={saveFarmer} onAddFarmer={addFarmer} />
+        )}
+        {view === 'exceptions' && (
+          <ExceptionsView
+            exceptions={exceptions}
+            onApprove={(id) => resolveException(id, 'approved')}
+            onDismiss={(id) => resolveException(id, 'dismissed')}
+          />
+        )}
+        {view === 'operations' && (
+          <OperationsSundayView truckloads={truckloads} settings={settings} rewards={rewards} />
+        )}
+        {view === 'settings' && <SettingsView settings={settings} records={records} onChange={saveSettings} />}
+        {view === 'call' && <LiveCallView farmers={farmers} records={records} onRecord={handleRecord} />}
       </main>
 
       <nav className="mobile-nav" aria-label="HarvestGate views">
         {navigation.map((item) => (
-          <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}>
-            <span>{item.short}</span>
-          </button>
+          <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}>{item.short}</button>
         ))}
       </nav>
 
       <footer>
         <span>
-          Every farmer, call, voice line, reward, and tonne is dummy data. Campaign calls are a simulated, accelerated
-          sequence with ringing, greeting, quantity, basket clarification, day/gate, and close stages; confirmations are
-          recorded only after the close stage. Persistence uses Supabase (harvestgate_state, id=demo) when
-          NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY are set at build time, otherwise browser
-          localStorage — labelled above. ?demo=1 runs the deterministic sequence and leaves saved state untouched until
-          you run the campaign. {busy ? 'Campaign running.' : ''}
+          HarvestGate Sunday slice · dummy seed only · deterministic 1,000-farmer calendar · simulated accelerated calls ·
+          provider audio starts only after Peep · no system-speech fallback in Peep.
         </span>
       </footer>
     </div>

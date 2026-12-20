@@ -3,7 +3,7 @@
 export type LiveLanguage = 'Yoruba' | 'Hausa' | 'Igbo' | 'Pidgin';
 export const LIVE_LANGUAGES: LiveLanguage[] = ['Yoruba', 'Hausa', 'Igbo', 'Pidgin'];
 export const YARN_LANGUAGES: Record<LiveLanguage, string> = { Yoruba: 'yo', Hausa: 'ha', Igbo: 'ig', Pidgin: 'pcm' };
-export const YARN_VOICES: Record<LiveLanguage, string> = { Yoruba: 'osagie', Hausa: 'zainab', Igbo: 'adaora', Pidgin: 'adaora' };
+export const YARN_VOICES: Record<LiveLanguage, string> = { Yoruba: 'osagie', Hausa: 'umar', Igbo: 'adaora', Pidgin: 'mary' };
 export const SPITCH_LANGUAGE = 'yoruba';
 export const SPITCH_DEFAULT_VOICE = 'sade';
 export const SPITCH_ALTERNATE_VOICE = 'segun';
@@ -230,22 +230,31 @@ export class MicrophoneCapture {
     onChunk: (pcm: ArrayBuffer, rms: number) => void,
     onSpeechEnd: () => void,
   ) {
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+    this.stream = await Promise.race([
+      navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      }),
+      new Promise<never>((_, reject) => {
+        window.setTimeout(() => reject(new DOMException('Microphone permission timed out. Allow the mic for this site, then restart the call.', 'NotAllowedError')), 12000);
+      }),
+    ]);
     this.context = new AudioContext({ latencyHint: 'interactive' });
     await this.context.resume();
     const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
     this.moduleUrl = URL.createObjectURL(blob);
     await this.context.audioWorklet.addModule(this.moduleUrl);
     this.source = this.context.createMediaStreamSource(this.stream);
-    this.worklet = new AudioWorkletNode(this.context, 'harvestgate-pcm', { numberOfInputs: 1, numberOfOutputs: 0 });
+    this.worklet = new AudioWorkletNode(this.context, 'harvestgate-pcm', { numberOfInputs: 1, numberOfOutputs: 1 });
     this.source.connect(this.worklet);
+    const silentGain = this.context.createGain();
+    silentGain.gain.value = 0;
+    this.worklet.connect(silentGain);
+    silentGain.connect(this.context.destination);
 
     let speechSeen = false;
     let lowEnergyChunks = 0;
@@ -256,13 +265,13 @@ export class MicrophoneCapture {
       let squared = 0;
       for (let i = 0; i < pcm.length; i += 1) squared += (pcm[i] / 32768) ** 2;
       const rms = Math.sqrt(squared / pcm.length);
-      if (rms > 0.015) {
+      if (rms > 0.008) {
         speechSeen = true;
         lowEnergyChunks = 0;
         ended = false;
       } else if (speechSeen && !ended) {
         lowEnergyChunks += 1;
-        if (lowEnergyChunks >= 5) {
+        if (lowEnergyChunks >= 3) {
           ended = true;
           onSpeechEnd();
         }
@@ -411,7 +420,7 @@ export class SpeechEndpointDetector {
   private ended = false;
 
   process(rms: number, onEnd: () => void) {
-    if (rms > 0.015) {
+    if (rms > 0.008) {
       this.speechSeen = true;
       this.lowChunks = 0;
       this.ended = false;

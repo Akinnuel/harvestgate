@@ -249,15 +249,14 @@ export default function LiveCallView({
   }
 
   function markSpeechEnd() {
-    if (latencyPendingRef.current) return;
-    lastSpeechEndRef.current = performance.now();
+    if (!lastSpeechEndRef.current) return;
     latencyPendingRef.current = true;
     setLatencyPending(true);
   }
 
   function markAgentAudio() {
     const speechEnd = lastSpeechEndRef.current;
-    if (!latencyPendingRef.current || speechEnd === null) {
+    if (speechEnd === null) {
       latencyPendingRef.current = false;
       setLatencyPending(false);
       return;
@@ -373,7 +372,7 @@ export default function LiveCallView({
     });
   }
 
-  async function speakNetwork(text: string): Promise<'spitch' | 'yarn' | 'offline'> {
+  async function speakNetwork(text: string, englishText?: string): Promise<'spitch' | 'yarn' | 'offline'> {
     const attempts: Array<'spitch' | 'yarngpt'> = [];
     if (language === 'Yoruba' && providerIsConfigured('spitch')) attempts.push('spitch');
     if (providerIsConfigured('yarngpt')) attempts.push('yarngpt');
@@ -381,7 +380,7 @@ export default function LiveCallView({
 
     for (const provider of attempts) {
       try {
-        const response = await fetchProviderSpeech(provider, text);
+        const response = await fetchProviderSpeech(provider, provider === 'yarngpt' ? (englishText ?? text) : text);
         await playbackRef.current?.playResponse(response, markAgentAudio);
         const mode: VoiceMode = provider === 'spitch' ? 'spitch' : 'yarn';
         if (failed.length > 0) {
@@ -415,28 +414,10 @@ export default function LiveCallView({
   async function speakOffline(text: string, speakingStep: Step) {
     const audioUrl = preGeneratedAudio(language, speakingStep, text);
     if (audioUrl) {
-      try {
-        await playOfflineAudio(audioUrl);
-        return;
-      } catch {
-        // Continue to browser speech; both are disclosed fallbacks.
-      }
+      await playOfflineAudio(audioUrl);
+      return;
     }
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      throw new Error('No offline audio or browser speech is available.');
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = language === 'Yoruba' ? 'yo-NG' : language === 'Hausa' ? 'ha-NG' : language === 'Igbo' ? 'ig-NG' : 'pcm-NG';
-    await new Promise<void>((resolve, reject) => {
-      utterance.onstart = () => {
-        markAgentAudio();
-        resolve();
-      };
-      utterance.onerror = () => reject(new Error('Browser speech failed.'));
-      window.speechSynthesis.speak(utterance);
-      setTimeout(resolve, 12000);
-    });
+    throw new Error('No recorded agent voice is available for this line.');
   }
 
   async function speakAgentStep(speakingStep: Step, englishOverride?: string, useNetwork = false) {
@@ -444,7 +425,7 @@ export default function LiveCallView({
     const english = englishOverride ?? local;
     addTranscript({ speaker: 'agent', local, english, translation: `English: ${english}` });
     if (useNetwork || voiceMode !== 'idle') {
-      const spokenWith = await speakNetwork(local);
+      const spokenWith = await speakNetwork(local, english);
       if (spokenWith !== 'offline') return;
     }
     await speakOffline(local, speakingStep);
@@ -453,7 +434,7 @@ export default function LiveCallView({
   async function playBackchannel() {
     const backchannel = (voiceLines[language] as Record<string, string>).backchannel;
     addTranscript({ speaker: 'agent', local: backchannel, english: 'Okay, I am listening.', translation: 'English: Okay, I am listening.' });
-    const spokenWith = await speakNetwork(backchannel);
+    const spokenWith = await speakNetwork(backchannel, 'Okay, I am listening.');
     if (spokenWith !== 'offline') return;
     await speakOffline(backchannel, 'done');
   }
@@ -529,7 +510,7 @@ export default function LiveCallView({
     const mic = new MicrophoneCapture();
     try {
       await mic.start(
-        (chunk, rms) => { sessionRef.current?.sendAudio(chunk); setMicLevel(Math.min(100, Math.round(rms * 400))); },
+        (chunk, rms) => { sessionRef.current?.sendAudio(chunk); setMicLevel(Math.min(100, Math.round(rms * 400))); if (rms > 0.008) { lastSpeechEndRef.current = performance.now(); latencyPendingRef.current = true; setLatencyPending(true); } },
         markSpeechEnd,
       );
       micRef.current = mic;
@@ -577,6 +558,13 @@ export default function LiveCallView({
     setDraft({ ...DEFAULT_DRAFT, windowDay: farmer.harvestWindow.startDay });
     playbackRef.current = new AgentAudioPlayer();
     playbackRef.current.start();
+    setMicState('connecting');
+    try {
+      const permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      permissionStream.getTracks().forEach((track) => track.stop());
+    } catch {
+      setMicState('denied');
+    }
     addTranscript({ speaker: 'system', english: 'Warming a live voice session. Farmer data and provider keys stay server-side; only an ephemeral token reaches the browser.' });
 
     const greeting = speakAgentStep(

@@ -1,7 +1,16 @@
 export type Language = 'Yoruba' | 'Hausa' | 'Igbo' | 'Pidgin';
 export type PhoneType = 'feature phone' | 'smartphone' | 'shared village phone';
 export type ContractStatus = 'active' | 'verbal' | 'inactive';
-export type RecordStatus = 'confirmed' | 'needs_review' | 'conflict' | 'rejected';
+export type RecordStatus =
+  | 'confirmed'
+  | 'needs_review'
+  | 'conflict'
+  | 'rejected'
+  | 'partial'
+  | 'declined'
+  | 'unreachable'
+  | 'callback'
+  | 'escalated';
 
 export interface Farmer {
   id: string;
@@ -57,6 +66,14 @@ export interface SupplyRecord {
   previousTonnes?: number;
   basketConfirmed?: boolean;
   countsTowardVerdict?: boolean;
+  expectedBaskets?: number;
+  basketKg?: number;
+  harvestDate?: string;
+  gateSlotHour?: number;
+  priceAskedPerTonne?: number;
+  priceCounterPerTonne?: number;
+  priceAgreedPerTonne?: number;
+  haggleRounds?: number;
   createdAt: number;
 }
 
@@ -198,7 +215,7 @@ export interface CampaignPlan {
   summary: string;
 }
 
-export type ExceptionType = 'price-reward' | 'conflict' | 'side-selling';
+export type ExceptionType = 'price-reward' | 'conflict' | 'side-selling' | 'transport' | 'unreachable';
 
 export interface ExceptionTask {
   id: string;
@@ -228,13 +245,111 @@ export interface VoiceProviderStatus {
 }
 
 export interface PersistedState {
-  version: 1;
+  version: 3;
+  settings: PlantSettings;
+  farmers: SheetFarmer[];
   records: SupplyRecord[];
   rewards: RewardReceipt[];
-  exceptions: ExceptionTask[];
-  campaignState: CampaignState;
+  exceptions: SundayException[];
+  calls: OrchestratedCall[];
   simTime: number;
-  plan: CampaignPlan | null;
-  processedEventIds: string[];
+  processedCallIds: string[];
+  running: boolean;
+  paused: boolean;
   savedAt: number;
+}
+
+export interface PlantSettings {
+  crop: string;
+  plantNeedTonnesPerWeek: number;
+  targetPricePerTonne: number;
+  maxHaggleCeilingPerTonne: number;
+  loyaltyRewardNaira: number;
+  gateStartHour: number;
+  gateEndHour: number;
+}
+
+export interface SheetFarmer extends Farmer {
+  phone: string;
+  crop: string;
+  expectedBaskets: number;
+  basketKg: number;
+  harvestDate: string;
+  manual?: boolean;
+}
+
+export type SundayCallStatus =
+  | 'queued'
+  | 'ringing'
+  | 'in conversation'
+  | 'haggling'
+  | 'confirmed'
+  | 'partial'
+  | 'declined'
+  | 'unreachable'
+  | 'callback'
+  | 'conflict'
+  | 'escalated';
+
+export interface SundayDialogueLine {
+  id: string;
+  speaker: 'agent' | 'farmer';
+  atSim: number;
+  local: string;
+  english: string;
+  haggleRound?: number;
+}
+
+export interface SundayExtraction {
+  baskets: number | null;
+  basketKg: number | null;
+  tonnes: number | null;
+  harvestDay: number | null;
+  gateSlotHour: number | null;
+  priceAskedPerTonne: number | null;
+  priceCounterPerTonne: number | null;
+  priceAgreedPerTonne: number | null;
+  haggleRounds: number;
+}
+
+export interface SundayCallStage {
+  id: 'ringing' | 'greeting' | 'quantity' | 'haggle' | 'day-gate' | 'close';
+  label: string;
+  atSim: number;
+}
+
+export interface SundayCallOutcome {
+  status: Exclude<SundayCallStatus, 'queued' | 'ringing' | 'in conversation' | 'haggling'>;
+  recordedAtSim: number;
+  tonnes: number;
+  priceAskedPerTonne: number | null;
+  priceCounterPerTonne: number | null;
+  priceAgreedPerTonne: number | null;
+  detail: string;
+  exceptionId?: string;
+  exceptionType?: ExceptionType;
+}
+
+export interface OrchestratedCall {
+  id: string;
+  farmerId: string;
+  farmerName: string;
+  language: Language;
+  district: string;
+  clusterName: string;
+  lane: number;
+  agentName: string;
+  purpose: 'due this week' | 'gap fill' | 'callback';
+  startedAtSim: number;
+  durationSim: number;
+  stages: SundayCallStage[];
+  transcript: SundayDialogueLine[];
+  extraction: SundayExtraction;
+  outcome: SundayCallOutcome;
+  exception?: SundayException;
+}
+
+export interface SundayException extends ExceptionTask {
+  priceAskedPerTonne?: number;
+  priceCeilingPerTonne?: number;
 }

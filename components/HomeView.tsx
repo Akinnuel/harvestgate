@@ -18,6 +18,8 @@ const exceptionTypeLabels: Record<ExceptionType, string> = {
   'price-reward': 'Price / reward',
   conflict: 'Conflict',
   'side-selling': 'Side-selling',
+  transport: 'Transport',
+  unreachable: 'Unreachable',
 };
 
 const stateLabels: Record<CampaignState, string> = {

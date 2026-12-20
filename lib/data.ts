@@ -1,4 +1,4 @@
-import type { Cluster, DemandDay, Farmer, RewardReceipt, SupplyRecord, Truckload } from './types';
+import type { Cluster, DemandDay, Farmer, RewardReceipt, SheetFarmer, SupplyRecord, Truckload } from './types';
 
 function mulberry32(seed: number) {
   let a = seed;
@@ -51,13 +51,18 @@ const givenNames = [
 ];
 const familyNames = ['Okafor', 'Bala', 'Adeyemi', 'Eze', 'Garba', 'Olubunmi', 'Nwosu', 'Yusuf', 'Ogundipe', 'Udu'];
 
-export const farmers: Farmer[] = Array.from({ length: 120 }, (_, i) => {
+export const farmers: SheetFarmer[] = Array.from({ length: 1000 }, (_, i) => {
   const cluster = clusters[i % clusters.length];
   const random = mulberry32(1000 + i * 7919);
-  const startDay = 1 + Math.floor(random() * 11);
+  // Exactly staggered across 365 days: about 2-3 farmers start harvest each day,
+  // so the demo week is a real slice of the year calendar rather than one static event.
+  const startDay = 1 + Math.floor((i * 365) / 1000);
+  const endDay = Math.min(365, startDay + 1 + Math.floor(random() * 3));
   const expected = 0.8 + random() * 2.7;
+  const basketKg = [18, 20, 22][i % 3];
+  const harvestDate = new Date(Date.UTC(2026, 0, 5 + startDay - 1)).toISOString().slice(0, 10);
   return {
-    id: `F-${String(i + 1).padStart(3, '0')}`,
+    id: `F-${String(i + 1).padStart(4, '0')}`,
     dummyName: `${givenNames[i % givenNames.length]} ${familyNames[Math.floor(i / givenNames.length) % familyNames.length]} (dummy)`,
     clusterId: cluster.id,
     clusterName: cluster.name,
@@ -66,12 +71,17 @@ export const farmers: Farmer[] = Array.from({ length: 120 }, (_, i) => {
     language: DISTRICTS.find((d) => d.name === cluster.district)!.language,
     farmSizeBand: (['0.5–1 ha', '1–2 ha', '2–3.5 ha'] as const)[Math.min(2, Math.floor(expected / 1.25))],
     expectedYieldTonnes: Number(expected.toFixed(2)),
-    harvestWindow: { startDay, endDay: Math.min(14, startDay + 1 + Math.floor(random() * 2)) },
+    harvestWindow: { startDay, endDay },
     contractStatus: (['active', 'active', 'verbal', 'inactive'] as const)[Math.floor(random() * 4)],
     paymentDelayFlag: random() < 0.24,
     lastConfirmationDaysAgo: Math.floor(random() * 18),
     missedConfirmations: random() < 0.32 ? Math.floor(random() * 3) : 0,
     priceGapExposure: Number((random() * 0.34).toFixed(2)),
+    phone: `+23480${String(100000000 + i).slice(-9)}`,
+    crop: 'Tomato',
+    expectedBaskets: Math.round((expected * 1000) / basketKg),
+    basketKg,
+    harvestDate,
   };
 });
 

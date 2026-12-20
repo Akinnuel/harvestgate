@@ -2,7 +2,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const ALLOWED_LANGUAGES = new Set(['yo', 'ha', 'ig', 'pcm']);
-const ALLOWED_VOICES = new Set(['adaora', 'zainab', 'osagie']);
+const ALLOWED_VOICES = new Set(['adaora','zainab','osagie','umar','mary']);
 
 // YarnGPT's conversation endpoint has measured 3-5s to first upstream byte. Keep
 // this proxy streaming so the browser can start playback as soon as MP3 arrives;
@@ -37,15 +37,18 @@ export async function POST(request: Request) {
       },
       body: JSON.stringify({
         text,
-        target_language: targetLanguage,
         voice,
+        target_language: targetLanguage,
         output_format: 'mp3',
       }),
     });
 
     if (!upstream.ok || !upstream.body) {
+      const detail = await upstream.text().catch(() => '');
+      let code = '';
+      try { const parsed = JSON.parse(detail) as { code?: unknown; error?: { code?: unknown } }; code = String(parsed.code ?? parsed.error?.code ?? ''); } catch { /* ignore */ }
       return Response.json(
-        { error: `YarnGPT returned HTTP ${upstream.status}; MP3 fallback is unavailable.` },
+        { error: `YarnGPT returned HTTP ${upstream.status}${code ? ` ${code}` : ''}; MP3 fallback is unavailable.` },
         { status: 502 },
       );
     }
